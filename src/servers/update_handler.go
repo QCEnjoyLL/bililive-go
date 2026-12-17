@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bililive-go/bililive-go/src/configs"
@@ -34,8 +35,8 @@ var (
 	// 重启关闭回调（由主程序注册）
 	shutdownFunc func()
 
-	// 待执行的 launcher 模式切换标志
-	pendingLauncherTransition bool
+	// 待执行的 launcher 模式切换标志（跨 HTTP 协程与主协程访问，使用原子布尔）
+	pendingLauncherTransition atomic.Bool
 )
 
 // getUpdateManager 获取或初始化更新管理器
@@ -182,6 +183,15 @@ func downloadUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJsonWithStatusCode(w, http.StatusBadRequest, commonResp{
 			ErrNo:  http.StatusBadRequest,
 			ErrMsg: "没有可用的更新，请先检查更新",
+		})
+		return
+	}
+
+	// 检查是否已在下载中，避免并发重复下载覆盖进度通道
+	if manager.GetState() == update.UpdateStateDownloading {
+		writeJsonWithStatusCode(w, http.StatusConflict, commonResp{
+			ErrNo:  http.StatusConflict,
+			ErrMsg: "更新正在下载中，请稍候",
 		})
 		return
 	}
@@ -394,7 +404,7 @@ func doApplyUpdate(ctx context.Context, manager *update.Manager) error {
 	// 设置待切换标志，然后触发服务关闭
 	// main() 中 WaitGroup.Wait() 返回后会检查此标志，
 	// 如果为 true 则在同一进程内进入 launcher 模式
-	pendingLauncherTransition = true
+	pendingLauncherTransition.Store(true)
 	fmt.Fprintf(os.Stderr, "[doApplyUpdate] pendingLauncherTransition=true, 即将触发关闭\n")
 
 	// 延迟触发关闭，确保 HTTP 响应先发送给前端
@@ -420,7 +430,7 @@ func SetShutdownFunc(fn func()) {
 // PendingLauncherTransition 检查是否有待执行的 launcher 模式切换
 // main() 在所有服务关闭后调用此函数检查是否需要就地切换到 launcher 模式
 func PendingLauncherTransition() bool {
-	return pendingLauncherTransition
+	return pendingLauncherTransition.Load()
 }
 
 // CheckGracefulUpdate 检查并执行优雅更新（在录制结束时调用）
@@ -696,7 +706,7 @@ func doRollback(w http.ResponseWriter, r *http.Request) {
 	})
 
 	// 设置待切换标志并延迟触发关闭（不停机切换）
-	pendingLauncherTransition = true
+	pendingLauncherTransition.Store(true)
 	bilisentry.Go(func() {
 		time.Sleep(500 * time.Millisecond)
 		if shutdownFunc != nil {

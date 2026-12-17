@@ -1,19 +1,13 @@
 package stages
 
 import (
-	"bufio"
-	"context"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/bililive-go/bililive-go/src/pipeline"
-	bilisentry "github.com/bililive-go/bililive-go/src/pkg/sentry"
 	"github.com/bililive-go/bililive-go/src/pkg/utils"
 	"github.com/sirupsen/logrus"
 )
@@ -71,15 +65,15 @@ func (s *ConvertMp4Stage) Execute(ctx *pipeline.PipelineContext, input []pipelin
 		}
 
 		// 如果已经是 MP4 文件，跳过
-		ext := strings.ToLower(filepath.Ext(file.Path))
-		if ext == ".mp4" {
+		rawExt := filepath.Ext(file.Path)
+		if strings.EqualFold(rawExt, ".mp4") {
 			s.logs += fmt.Sprintf("文件 %s 已经是 MP4 格式，跳过转换。\n", filepath.Base(file.Path))
 			output = append(output, file)
 			continue
 		}
 
-		// 确定输出文件名
-		base := strings.TrimSuffix(file.Path, ext)
+		// 确定输出文件名（使用原始大小写后缀裁剪，避免 .FLV/.MKV 裁剪失败）
+		base := strings.TrimSuffix(file.Path, rawExt)
 		outputPath := base + ".mp4"
 
 		// 临时文件路径
@@ -89,16 +83,12 @@ func (s *ConvertMp4Stage) Execute(ctx *pipeline.PipelineContext, input []pipelin
 
 		ctx.Logger.Infof("转换 MP4: %s -> %s", file.Path, outputPath)
 
-		// 获取视频时长用于进度计算
-		duration := s.getVideoDuration(ctx.Ctx, ffmpegPath, file.Path)
-
 		// 构建 ffmpeg 命令
 		args := []string{
 			"-i", file.Path,
 			"-c", "copy",
 			"-movflags", "+faststart",
 			"-y",
-			"-progress", "pipe:1",
 			tempFile,
 		}
 
@@ -106,27 +96,9 @@ func (s *ConvertMp4Stage) Execute(ctx *pipeline.PipelineContext, input []pipelin
 		s.commands = append(s.commands, cmdStr)
 
 		cmd := exec.CommandContext(ctx.Ctx, ffmpegPath, args...)
-
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			s.logs += fmt.Sprintf("创建输出管道失败: %s\n", err.Error())
-			return nil, fmt.Errorf("failed to create stdout pipe: %w", err)
-		}
-
-		if err := cmd.Start(); err != nil {
-			s.logs += fmt.Sprintf("启动 ffmpeg 失败: %s\n", err.Error())
-			return nil, fmt.Errorf("failed to start ffmpeg: %w", err)
-		}
-
-		// 解析进度（后台）
-		bilisentry.GoWithContext(ctx.Ctx, func(goCtx context.Context) {
-			s.parseProgress(goCtx, stdout, duration)
-		})
-
-		// 等待命令完成
-		if err := cmd.Wait(); err != nil {
+		if out, err := cmd.CombinedOutput(); err != nil {
 			os.Remove(tempFile)
-			s.logs += fmt.Sprintf("ffmpeg 转换失败: %s - %s\n", file.Path, err.Error())
+			s.logs += fmt.Sprintf("ffmpeg 转换失败: %s - %s\n%s\n", file.Path, err.Error(), string(out))
 			return nil, fmt.Errorf("ffmpeg conversion failed for %s: %w", file.Path, err)
 		}
 
@@ -170,53 +142,6 @@ func (s *ConvertMp4Stage) Execute(ctx *pipeline.PipelineContext, input []pipelin
 	}
 
 	return output, nil
-}
-
-// getVideoDuration 获取视频时长（秒）
-func (s *ConvertMp4Stage) getVideoDuration(ctx context.Context, ffmpegPath, inputFile string) float64 {
-	cmd := exec.CommandContext(ctx, ffmpegPath,
-		"-i", inputFile,
-		"-hide_banner",
-	)
-
-	output, _ := cmd.CombinedOutput()
-
-	// 解析 Duration: HH:MM:SS.ms
-	re := regexp.MustCompile(`Duration: (\d{2}):(\d{2}):(\d{2})\.(\d{2})`)
-	matches := re.FindStringSubmatch(string(output))
-	if len(matches) < 5 {
-		return 0
-	}
-
-	hours, _ := strconv.ParseFloat(matches[1], 64)
-	minutes, _ := strconv.ParseFloat(matches[2], 64)
-	seconds, _ := strconv.ParseFloat(matches[3], 64)
-	ms, _ := strconv.ParseFloat(matches[4], 64)
-
-	return hours*3600 + minutes*60 + seconds + ms/100
-}
-
-// parseProgress 解析 ffmpeg 进度输出
-func (s *ConvertMp4Stage) parseProgress(ctx context.Context, stdout io.Reader, totalDuration float64) {
-	scanner := bufio.NewScanner(stdout)
-	re := regexp.MustCompile(`out_time_us=(\d+)`)
-
-	for scanner.Scan() {
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
-
-		line := scanner.Text()
-		matches := re.FindStringSubmatch(line)
-		if len(matches) >= 2 && totalDuration > 0 {
-			timeUs, _ := strconv.ParseFloat(matches[1], 64)
-			currentTime := timeUs / 1000000
-			progress := (currentTime / totalDuration) * 100
-			_ = progress // 可以通过回调上报进度
-		}
-	}
 }
 
 func (s *ConvertMp4Stage) GetCommands() []string {

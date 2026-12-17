@@ -10,7 +10,10 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
+
+var remoteToolsHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 func newExternalThemeReverseProxy(target *url.URL) *httputil.ReverseProxy {
 	proxy := &httputil.ReverseProxy{
@@ -121,38 +124,42 @@ func guardProtectedToolUninstall(target *url.URL, next http.Handler) http.Handle
 
 			if path == "/api/uninstall" {
 				var req remoteToolUninstallRequest
-				if err := json.Unmarshal(body, &req); err == nil {
-					toolName := req.effectiveToolName()
-					if isInternalRemoteTool(toolName) {
-						writeRemoteToolGuardError(w, http.StatusConflict, internalToolUninstallMessage)
-						return
-					}
+				if err := json.Unmarshal(body, &req); err != nil {
+					writeRemoteToolGuardError(w, http.StatusBadRequest, "无效的工具卸载请求: "+err.Error())
+					return
+				}
+				toolName := req.effectiveToolName()
+				if isInternalRemoteTool(toolName) {
+					writeRemoteToolGuardError(w, http.StatusConflict, internalToolUninstallMessage)
+					return
+				}
 
-					decision, err := shouldBlockRemoteToolUninstall(r, target, req)
-					if err != nil {
-						if isRequiredRemoteTool(toolName) {
-							writeRemoteToolGuardError(w, http.StatusBadGateway, "无法确认必需工具安装状态，已取消卸载: "+err.Error())
-							return
-						}
-					} else if decision.block {
-						writeRemoteToolGuardError(w, http.StatusConflict, decision.reason)
+				decision, err := shouldBlockRemoteToolUninstall(r, target, req)
+				if err != nil {
+					if isRequiredRemoteTool(toolName) {
+						writeRemoteToolGuardError(w, http.StatusBadGateway, "无法确认必需工具安装状态，已取消卸载: "+err.Error())
 						return
 					}
+				} else if decision.block {
+					writeRemoteToolGuardError(w, http.StatusConflict, decision.reason)
+					return
 				}
 			}
 
 			if path == "/api/toggle" {
 				var req remoteToolToggleRequest
-				if err := json.Unmarshal(body, &req); err == nil {
-					decision, err := shouldBlockRemoteToolToggle(r, target, req)
-					if err != nil {
-						writeRemoteToolGuardError(w, http.StatusBadGateway, "无法确认工具安装状态，已取消启用: "+err.Error())
-						return
-					}
-					if decision.block {
-						writeRemoteToolGuardError(w, http.StatusConflict, decision.reason)
-						return
-					}
+				if err := json.Unmarshal(body, &req); err != nil {
+					writeRemoteToolGuardError(w, http.StatusBadRequest, "无效的工具开关请求: "+err.Error())
+					return
+				}
+				decision, err := shouldBlockRemoteToolToggle(r, target, req)
+				if err != nil {
+					writeRemoteToolGuardError(w, http.StatusBadGateway, "无法确认工具安装状态，已取消启用: "+err.Error())
+					return
+				}
+				if decision.block {
+					writeRemoteToolGuardError(w, http.StatusConflict, decision.reason)
+					return
 				}
 			}
 
@@ -227,7 +234,7 @@ func remoteToolFallbackMessage(path string, body []byte) string {
 }
 
 func readAndRestoreRequestBody(r *http.Request) ([]byte, error) {
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	closeErr := r.Body.Close()
 	if err != nil {
 		return nil, err
@@ -250,7 +257,7 @@ func shouldBlockRemoteToolToggle(r *http.Request, target *url.URL, req remoteToo
 		}, nil
 	}
 	if !req.Enabled {
-		if isRequiredRemoteTool(req.ToolName) {
+		if isRequiredRemoteTool(req.effectiveToolName()) {
 			return uninstallGuardDecision{
 				block:  true,
 				reason: requiredToolDisableMessage,
@@ -367,7 +374,7 @@ func fetchRemoteToolGroups(r *http.Request, target *url.URL) ([]remoteToolGroupS
 	if err != nil {
 		return nil, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := remoteToolsHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -376,7 +383,7 @@ func fetchRemoteToolGroups(r *http.Request, target *url.URL) ([]remoteToolGroupS
 		return nil, fmt.Errorf("RemoteTools 返回状态码 %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
 	if err != nil {
 		return nil, err
 	}

@@ -33,6 +33,7 @@ type Store interface {
 	GetAllLiveRooms(ctx context.Context) ([]*LiveRoom, error)
 	GetRecordingLiveRooms(ctx context.Context) ([]*LiveRoom, error)
 	UpdateHeartbeat(ctx context.Context, liveID string, timestamp time.Time) error
+	UpdateHeartbeatsBatch(ctx context.Context, liveIDs []string, timestamp time.Time) error
 	SetRecordingStatus(ctx context.Context, liveID string, isRecording bool) error
 	UpdateLiveInfo(ctx context.Context, liveID, hostName, roomName string) error
 	UpdateLiveStartTime(ctx context.Context, liveID string, startTime time.Time) error
@@ -66,6 +67,17 @@ type SQLiteStore struct {
 	mu     sync.RWMutex
 }
 
+// openSQLiteDB 使用 WAL、busy_timeout 和单连接池打开 SQLite，避免高并发录制时 SQLITE_BUSY 锁冲突。
+func openSQLiteDB(dbPath string) (*sql.DB, error) {
+	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	return db, nil
+}
+
 // NewSQLiteStore 创建SQLite存储
 func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 	// 确保目录存在
@@ -73,7 +85,7 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 		return nil, fmt.Errorf("创建数据库目录失败: %w", err)
 	}
 
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := openSQLiteDB(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("打开数据库失败: %w", err)
 	}
@@ -119,7 +131,7 @@ func (s *SQLiteStore) runMigrations() error {
 	if recovered {
 		logrus.Info("从未完成的迁移中恢复")
 		s.db.Close()
-		db, err := sql.Open("sqlite", s.dbPath)
+		db, err := openSQLiteDB(s.dbPath)
 		if err != nil {
 			return fmt.Errorf("恢复后重新打开数据库失败: %w", err)
 		}
@@ -340,6 +352,37 @@ func (s *SQLiteStore) UpdateHeartbeat(ctx context.Context, liveID string, timest
 	return err
 }
 
+// UpdateHeartbeatsBatch 在单个事务内批量更新多个录制中直播间的心跳，显著降低写放大和锁竞争。
+func (s *SQLiteStore) UpdateHeartbeatsBatch(ctx context.Context, liveIDs []string, timestamp time.Time) error {
+	if len(liveIDs) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	stmt, err := tx.PrepareContext(ctx, `
+		UPDATE live_rooms SET last_heartbeat = ?, updated_at = CURRENT_TIMESTAMP WHERE live_id = ?
+	`)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	defer stmt.Close()
+
+	ts := timestamp.Unix()
+	for _, liveID := range liveIDs {
+		if _, err := stmt.ExecContext(ctx, ts, liveID); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // SetRecordingStatus 设置录制状态
 func (s *SQLiteStore) SetRecordingStatus(ctx context.Context, liveID string, isRecording bool) error {
 	s.mu.Lock()
@@ -450,7 +493,7 @@ func (s *SQLiteStore) GetOpenSessions(ctx context.Context) ([]*LiveSession, erro
 	defer s.mu.RUnlock()
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, live_id, start_time, end_time, end_reason, created_at
+		SELECT id, live_id, host_name, room_name, start_time, end_time, end_reason, created_at
 		FROM live_sessions WHERE end_time = 0
 	`)
 	if err != nil {

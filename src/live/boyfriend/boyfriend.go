@@ -92,6 +92,7 @@ func (l *Live) fetchBroadcast() (gjson.Result, error) {
 		return gjson.Result{}, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return gjson.Result{}, live.ErrRoomNotExist
 	}
 	body, err := resp.Bytes()

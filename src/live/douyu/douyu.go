@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 
@@ -49,6 +50,7 @@ func (b *builder) Build(url *url.URL) (live.Live, error) {
 }
 
 var (
+	cryptoJSMu      sync.RWMutex
 	cryptoJS        []byte
 	douyuRoomIDRegs = []string{
 		`\$ROOM\.room_id\s*=\s*(\d+)`,
@@ -103,7 +105,7 @@ func render(tmpl *template.Template, data any) (string, error) {
 	return buf.String(), nil
 }
 
-func (l *Live) loadCryptoJS() {
+func (l *Live) loadCryptoJS() ([]byte, error) {
 	var (
 		resp *requests.Response
 		body []byte
@@ -116,25 +118,38 @@ func (l *Live) loadCryptoJS() {
 
 	for _, url := range cdnUrls {
 		resp, err = l.RequestSession.Get(url)
-		if err != nil || resp.StatusCode != http.StatusOK {
+		if err != nil {
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			internal.DrainAndClose(resp)
 			continue
 		}
 		body, err = resp.Bytes()
 		if err != nil {
 			continue
 		}
+		cryptoJSMu.Lock()
 		cryptoJS = body
-		return
+		cryptoJSMu.Unlock()
+		return body, nil
 	}
-	panic(fmt.Errorf("failed to load CryptoJS, please check network"))
+	return nil, fmt.Errorf("failed to load CryptoJS, please check network")
 }
 
 func (l *Live) getEngineWithCryptoJS() (*otto.Otto, error) {
-	if cryptoJS == nil {
-		l.loadCryptoJS()
+	cryptoJSMu.RLock()
+	js := cryptoJS
+	cryptoJSMu.RUnlock()
+	if js == nil {
+		var err error
+		js, err = l.loadCryptoJS()
+		if err != nil {
+			return nil, err
+		}
 	}
 	engine := otto.New()
-	if _, err := engine.Eval(cryptoJS); err != nil {
+	if _, err := engine.Eval(js); err != nil {
 		return nil, err
 	}
 	return engine, nil
@@ -161,6 +176,7 @@ func (l *Live) fetchRoomID() error {
 		return errors.New("request failed. error: " + err.Error())
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return errors.New("response code is " + strconv.Itoa(resp.StatusCode))
 	}
 	body, err = resp.Bytes()
@@ -214,6 +230,7 @@ func (l *Live) GetInfo() (info *live.Info, err error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return nil, fmt.Errorf("GetInfo() failed, response code: %d", resp.StatusCode)
 	}
 	body, err := resp.Bytes()
@@ -236,6 +253,7 @@ func (l *Live) getSignParams() (map[string]string, error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return nil, fmt.Errorf("getSignParams() failed, response code: %d", resp.StatusCode)
 	}
 	body, err := resp.Bytes()
@@ -308,6 +326,9 @@ func (l *Live) getSignParams() (map[string]string, error) {
 			continue
 		}
 		strs := strings.SplitN(entry, "=", 2)
+		if len(strs) != 2 {
+			continue
+		}
 		values[strs[0]] = strs[1]
 	}
 	return values, nil
@@ -332,6 +353,7 @@ func (l *Live) GetStreamUrls() (us []*url.URL, err error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return nil, live.ErrInternalError
 	}
 	body, err := resp.Bytes()

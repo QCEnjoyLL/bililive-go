@@ -390,14 +390,14 @@ func NewServer(ctx context.Context) *Server {
 }
 
 func (s *Server) Start(ctx context.Context) error {
+	listener, err := net.Listen("tcp4", s.server.Addr)
+	if err != nil {
+		applog.GetLogger().Error(err)
+		return err
+	}
 	inst := instance.GetInstance(ctx)
 	inst.WaitGroup.Add(1)
 	bilisentry.Go(func() {
-		listener, err := net.Listen("tcp4", s.server.Addr)
-		if err != nil {
-			applog.GetLogger().Error(err)
-			return
-		}
 		switch err := s.server.Serve(listener); err {
 		case nil, http.ErrServerClosed:
 		default:

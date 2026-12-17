@@ -138,7 +138,7 @@ func TestLoginWebUICreatesSessionCookie(t *testing.T) {
 	assert.Len(t, cookies, 1)
 	assert.Equal(t, webAuthCookieName, cookies[0].Name)
 	assert.True(t, cookies[0].HttpOnly)
-	assert.True(t, webAuthSessions.valid(cookies[0].Value))
+	assert.True(t, webAuthSessions.valid(cookies[0].Value, webAuthCredentialHash(cfg.RPC.Auth)))
 
 	var resp commonResp
 	err := json.Unmarshal(recorder.Body.Bytes(), &resp)

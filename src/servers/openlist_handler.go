@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -190,6 +192,14 @@ func validateOpenListConfig(writer http.ResponseWriter, r *http.Request) {
 		writeJSON(writer, response)
 		return
 	}
+	if external {
+		if err := validateExternalOpenListURL(endpoint); err != nil {
+			response.Errors = append(response.Errors, err.Error())
+			response.Message = "OpenList 地址不合法。"
+			writeJSON(writer, response)
+			return
+		}
+	}
 
 	client := openlist.NewClient(endpoint, token)
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -243,4 +253,50 @@ func validateOpenListConfig(writer http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(writer, response)
+}
+
+// validateExternalOpenListURL 仅允许 http/https，并拦截云元数据/链路本地地址，
+// 同时保留合法的本机、Docker 内网和局域网 OpenList 实例。
+func validateExternalOpenListURL(rawURL string) error {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("无效的 URL: %v", err)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("仅支持 http 或 https 协议")
+	}
+	host := strings.TrimSpace(parsed.Hostname())
+	if host == "" {
+		return fmt.Errorf("地址缺少主机名")
+	}
+	lowerHost := strings.ToLower(host)
+	if lowerHost == "metadata.google.internal" || lowerHost == "metadata.goog" {
+		return fmt.Errorf("禁止访问云元数据地址")
+	}
+	if ip := net.ParseIP(host); ip != nil && isBlockedMetadataIP(ip) {
+		return fmt.Errorf("禁止访问链路本地或云元数据地址")
+	}
+	if ips, err := net.LookupIP(host); err == nil {
+		for _, ip := range ips {
+			if isBlockedMetadataIP(ip) {
+				return fmt.Errorf("目标域名解析到了禁止访问的链路本地/云元数据地址")
+			}
+		}
+	}
+	return nil
+}
+
+func isBlockedMetadataIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	// AWS IPv6 IMDS fd00:ec2::254
+	if strings.EqualFold(ip.String(), "fd00:ec2::254") {
+		return true
+	}
+	return false
 }

@@ -20,6 +20,7 @@ type Manager struct {
 	heartbeatTicker *time.Ticker
 	ctx             context.Context
 	cancel          context.CancelFunc
+	wg              sync.WaitGroup
 	recordingRooms  map[string]bool // 当前正在录制的直播间
 	mu              sync.RWMutex
 }
@@ -49,6 +50,7 @@ func (m *Manager) Start() error {
 
 	// 启动心跳更新
 	m.heartbeatTicker = time.NewTicker(heartbeatInterval)
+	m.wg.Add(1)
 	bilisentry.Go(m.heartbeatLoop)
 
 	logrus.Info("直播间状态管理器已启动")
@@ -57,6 +59,7 @@ func (m *Manager) Start() error {
 
 // heartbeatLoop 心跳更新循环
 func (m *Manager) heartbeatLoop() {
+	defer m.wg.Done()
 	for {
 		select {
 		case <-m.ctx.Done():
@@ -76,11 +79,11 @@ func (m *Manager) updateHeartbeats() {
 	}
 	m.mu.RUnlock()
 
-	now := time.Now()
-	for _, liveID := range rooms {
-		if err := m.store.UpdateHeartbeat(m.ctx, liveID, now); err != nil {
-			logrus.WithError(err).WithField("live_id", liveID).Debug("更新心跳时间戳失败")
-		}
+	if len(rooms) == 0 {
+		return
+	}
+	if err := m.store.UpdateHeartbeatsBatch(m.ctx, rooms, time.Now()); err != nil {
+		logrus.WithError(err).WithField("count", len(rooms)).Debug("批量更新心跳时间戳失败")
 	}
 }
 
@@ -90,6 +93,7 @@ func (m *Manager) Close() error {
 	if m.heartbeatTicker != nil {
 		m.heartbeatTicker.Stop()
 	}
+	m.wg.Wait()
 	logrus.Info("直播间状态管理器已关闭")
 	return m.store.Close()
 }

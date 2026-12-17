@@ -37,7 +37,7 @@ type Live struct {
 
 func (l *Live) getRoomId() (string, error) {
 	paths := strings.Split(l.Url.Path, "/")
-	if len(paths) < 2 {
+	if len(paths) < 3 || paths[2] == "" {
 		return "", live.ErrRoomUrlIncorrect
 	}
 	roomid := paths[2]
@@ -55,6 +55,7 @@ func (l *Live) getRoomInfo() ([]byte, error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return nil, live.ErrRoomNotExist
 	}
 	body, err := resp.Bytes()

@@ -27,6 +27,8 @@ type Store interface {
 	DeleteTask(ctx context.Context, id int64) error
 	// ListTasks 列出任务
 	ListTasks(ctx context.Context, filter TaskFilter) ([]*PipelineTask, error)
+	// CountTasksByStatus 按状态统计任务数量
+	CountTasksByStatus(ctx context.Context) (map[PipelineStatus]int, error)
 	// GetPendingTasks 获取待执行的任务
 	GetPendingTasks(ctx context.Context, limit int) ([]*PipelineTask, error)
 	// ResetRunningTasks 重置所有运行中的任务为待执行
@@ -59,10 +61,11 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 		return nil, fmt.Errorf("failed to create database directory: %w", err)
 	}
 
-	db, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
+	db.SetMaxOpenConns(1)
 
 	store := &SQLiteStore{db: db}
 
@@ -261,6 +264,29 @@ func (s *SQLiteStore) ListTasks(ctx context.Context, filter TaskFilter) ([]*Pipe
 	}
 
 	return tasks, rows.Err()
+}
+
+// CountTasksByStatus 使用聚合查询统计各状态任务数量，避免全表反序列化大 JSON 日志。
+func (s *SQLiteStore) CountTasksByStatus(ctx context.Context) (map[PipelineStatus]int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	rows, err := s.db.QueryContext(ctx, "SELECT status, COUNT(*) FROM pipeline_tasks GROUP BY status")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	counts := make(map[PipelineStatus]int)
+	for rows.Next() {
+		var status string
+		var count int
+		if err := rows.Scan(&status, &count); err != nil {
+			return nil, err
+		}
+		counts[PipelineStatus(status)] = count
+	}
+	return counts, rows.Err()
 }
 
 // GetPendingTasks 获取待执行的任务
@@ -540,6 +566,17 @@ func (s *MemoryStore) ListTasks(ctx context.Context, filter TaskFilter) ([]*Pipe
 	}
 
 	return tasks, nil
+}
+
+func (s *MemoryStore) CountTasksByStatus(ctx context.Context) (map[PipelineStatus]int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	counts := make(map[PipelineStatus]int)
+	for _, task := range s.tasks {
+		counts[task.Status]++
+	}
+	return counts, nil
 }
 
 func (s *MemoryStore) GetPendingTasks(ctx context.Context, limit int) ([]*PipelineTask, error) {

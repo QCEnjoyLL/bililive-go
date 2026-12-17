@@ -61,6 +61,7 @@ func (l *Live) parseRealId() error {
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return live.ErrRoomNotExist
 	}
 	body, err := resp.Bytes()
@@ -94,6 +95,7 @@ func (l *Live) GetInfo() (info *live.Info, err error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return nil, live.ErrRoomNotExist
 	}
 	body, err := resp.Bytes()
@@ -116,6 +118,7 @@ func (l *Live) GetInfo() (info *live.Info, err error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return nil, fmt.Errorf("response code %d from user api", resp.StatusCode)
 	}
 	body, err = resp.Bytes()
@@ -189,6 +192,7 @@ func (l *Live) GetStreamInfos() (infos []*live.StreamUrlInfo, err error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return nil, live.ErrRoomNotExist
 	}
 	body, err := resp.Bytes()

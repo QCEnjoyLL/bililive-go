@@ -451,6 +451,7 @@ const FileList: React.FC = () => {
     const [currentPlayingName, setCurrentPlayingName] = useState("");
     const artRef = useRef<Artplayer | null>(null);
     const danmakuRef = useRef<DanmakuRenderer | null>(null);
+    const danmakuAbortRef = useRef<AbortController | null>(null);
     const [danmakuStats, setDanmakuStats] = useState<{ danmaku: number; gift: number; giftAmount: number; guard: number; guardAmount: number; sc: number; scAmount: number; totalIncome: number } | null>(null);
     const playerInitRef = useRef(false); // 跟踪播放器是否应该激活
     const [loadDanmaku, setLoadDanmaku] = useState(true); // 是否加载 ASS 弹幕
@@ -512,6 +513,10 @@ const FileList: React.FC = () => {
 
     const hidePlayer = useCallback(() => {
         playerInitRef.current = false;
+        if (danmakuAbortRef.current) {
+            danmakuAbortRef.current.abort();
+            danmakuAbortRef.current = null;
+        }
         if (danmakuRef.current) {
             danmakuRef.current.stop();
             danmakuRef.current = null;
@@ -543,6 +548,10 @@ const FileList: React.FC = () => {
     // 组件卸载时清理播放器和弹幕渲染器
     useEffect(() => {
         return () => {
+            if (danmakuAbortRef.current) {
+                danmakuAbortRef.current.abort();
+                danmakuAbortRef.current = null;
+            }
             if (danmakuRef.current) {
                 danmakuRef.current.stop();
                 danmakuRef.current = null;
@@ -576,36 +585,22 @@ const FileList: React.FC = () => {
         return path.split("/").map(p => encodeURIComponent(encodeURIComponent(p))).join("/");
     };
 
-    // 切换 ASS 弹幕加载状态
-    const toggleDanmaku = useCallback((checked: boolean) => {
-        setLoadDanmaku(checked);
-
-        if (!checked) {
-            // 关闭弹幕：停止渲染器并移除覆盖层
-            if (danmakuRef.current) {
-                danmakuRef.current.stop();
-                danmakuRef.current = null;
-            }
-            setDanmakuStats(null);
-            return;
+    // 统一的 ASS 弹幕加载与渲染器挂载，使用 AbortController 防止切集/连点开关导致 RAF 泄漏
+    const loadAndMountDanmaku = useCallback((assUrl: string, targetArt: Artplayer) => {
+        if (danmakuAbortRef.current) {
+            danmakuAbortRef.current.abort();
         }
+        const controller = new AbortController();
+        danmakuAbortRef.current = controller;
 
-        // 开启弹幕：加载 ASS 并渲染
-        const playing = currentPlayingRef.current;
-        if (!playing || !playing.record.subtitle_file || !artRef.current) return;
-
-        const { record, fullPath } = playing;
-        const dirPath = fullPath.includes('/') ? fullPath.substring(0, fullPath.lastIndexOf('/') + 1) : '';
-        const assUrl = `files/${encodePath(dirPath + record.subtitle_file)}`;
-
-        fetch(assUrl)
+        fetch(assUrl, { signal: controller.signal })
             .then(r => r.ok ? r.text() : Promise.reject())
             .then(text => {
+                if (controller.signal.aborted || artRef.current !== targetArt) return;
                 const { items, scrollTime } = parseAss(text);
                 if (items.length === 0) return;
                 parsedItemsRef.current = { items, scrollTime };
 
-                // 统计弹幕类型
                 let danmakuCount = 0, giftCount = 0, giftAmount = 0, guardCount = 0, guardAmount = 0, scCount = 0, scAmount = 0;
                 for (const item of items) {
                     if (item.style === 'Danmaku') danmakuCount++;
@@ -628,22 +623,55 @@ const FileList: React.FC = () => {
                 const totalIncome = Math.round((giftAmount + guardAmount + scAmount) * 10) / 10;
                 setDanmakuStats({ danmaku: danmakuCount, gift: giftCount, giftAmount, guard: guardCount, guardAmount, sc: scCount, scAmount, totalIncome });
 
+                if (danmakuRef.current) {
+                    danmakuRef.current.stop();
+                    danmakuRef.current = null;
+                }
                 const artContainer = document.getElementById('art-container');
                 if (!artContainer) return;
                 const artInner = artContainer.querySelector('.art-video-player') as HTMLElement || artContainer;
+                artInner.style.position = 'relative';
                 const overlay = document.createElement('div');
                 overlay.className = 'danmaku-overlay';
                 artInner.appendChild(overlay);
 
-                const renderer = new DanmakuRenderer(overlay, artRef.current!.video, items, scrollTime, { danmaku: filterDanmaku, gift: filterGift, guard: filterGuard, sc: filterSC });
+                const renderer = new DanmakuRenderer(overlay, targetArt.video, items, scrollTime, { danmaku: filterDanmaku, gift: filterGift, guard: filterGuard, sc: filterSC });
                 danmakuRef.current = renderer;
                 renderer.start();
-                if (artRef.current!.video.currentTime > 0) {
-                    renderer.seek(artRef.current!.video.currentTime);
+                if (targetArt.video.currentTime > 0) {
+                    renderer.seek(targetArt.video.currentTime);
                 }
             })
-            .catch(() => { /* 没有 ASS 文件或加载失败，静默忽略 */ });
-    }, [filterDanmaku, filterGift, filterGuard, filterSC]); // eslint-disable-line react-hooks/exhaustive-deps
+            .catch(() => { /* 请求被中止、没有 ASS 文件或加载失败，静默忽略 */ });
+    }, [filterDanmaku, filterGift, filterGuard, filterSC]);
+
+    // 切换 ASS 弹幕加载状态
+    const toggleDanmaku = useCallback((checked: boolean) => {
+        setLoadDanmaku(checked);
+
+        if (!checked) {
+            if (danmakuAbortRef.current) {
+                danmakuAbortRef.current.abort();
+                danmakuAbortRef.current = null;
+            }
+            // 关闭弹幕：停止渲染器并移除覆盖层
+            if (danmakuRef.current) {
+                danmakuRef.current.stop();
+                danmakuRef.current = null;
+            }
+            setDanmakuStats(null);
+            return;
+        }
+
+        // 开启弹幕：加载 ASS 并渲染
+        const playing = currentPlayingRef.current;
+        if (!playing || !playing.record.subtitle_file || !artRef.current) return;
+
+        const { record, fullPath } = playing;
+        const dirPath = fullPath.includes('/') ? fullPath.substring(0, fullPath.lastIndexOf('/') + 1) : '';
+        const assUrl = `files/${encodePath(dirPath + record.subtitle_file)}`;
+        loadAndMountDanmaku(assUrl, artRef.current);
+    }, [loadAndMountDanmaku]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // 过滤开关变化时刷新弹幕渲染器
     useEffect(() => {
@@ -971,54 +999,7 @@ const FileList: React.FC = () => {
                     const dirPath = fullPath.includes('/') ? fullPath.substring(0, fullPath.lastIndexOf('/') + 1) : '';
                     const assUrl = `files/${encodePath(dirPath + record.subtitle_file)}`;
                     art.on('ready', () => {
-                        fetch(assUrl)
-                            .then(r => r.ok ? r.text() : Promise.reject())
-                            .then(text => {
-                                const { items, scrollTime } = parseAss(text);
-                                if (items.length === 0) return;
-                                parsedItemsRef.current = { items, scrollTime };
-                                let danmakuCount = 0, giftCount = 0, giftAmount = 0, guardCount = 0, guardAmount = 0, scCount = 0, scAmount = 0;
-                                for (const item of items) {
-                                    if (item.style === 'Danmaku') danmakuCount++;
-                                    else if (item.style === 'Gift') {
-                                        giftCount++;
-                                        const m = item.text.match(/\[礼物 ¥([\d.]+)\]/);
-                                        if (m) giftAmount += parseFloat(m[1]);
-                                    }
-                                    else if (item.style === 'Guard') {
-                                        guardCount++;
-                                        const m = item.text.match(/\[.+¥(\d+)\]( .+ 开通了)? \S+/);
-                                        if (m) guardAmount += parseInt(m[1]);
-                                    }
-                                    else if (item.style.startsWith('SC')) {
-                                        scCount++;
-                                        // 从文本中提取金额: [SC ¥100] ...
-                                        const m = item.text.match(/\[SC ¥(\d+)\]/);
-                                        if (m) scAmount += parseInt(m[1]);
-                                    }
-                                }
-                                const totalIncome = Math.round((giftAmount + guardAmount + scAmount) * 10) / 10;
-                                setDanmakuStats({ danmaku: danmakuCount, gift: giftCount, giftAmount, guard: guardCount, guardAmount, sc: scCount, scAmount, totalIncome });
-
-                                // 找到 Artplayer 内部容器，将覆盖层插入其中（和 video 同级）
-                                const artContainer = document.getElementById('art-container');
-                                if (!artContainer) return;
-                                // Artplayer 在 #art-container 内创建 .art-video-player
-                                const artInner = artContainer.querySelector('.art-video-player') as HTMLElement || artContainer;
-                                artInner.style.position = 'relative';
-                                const overlay = document.createElement('div');
-                                overlay.className = 'danmaku-overlay';
-                                artInner.appendChild(overlay);
-
-                                const renderer = new DanmakuRenderer(overlay, art.video, items, scrollTime, { danmaku: filterDanmaku, gift: filterGift, guard: filterGuard, sc: filterSC });
-                                danmakuRef.current = renderer;
-                                renderer.start();
-                                // 如果浏览器恢复了播放位置，跳转到当前时间
-                                if (art.video.currentTime > 0) {
-                                    renderer.seek(art.video.currentTime);
-                                }
-                            })
-                            .catch(() => { /* 没有 ASS 文件或加载失败，静默忽略 */ });
+                        loadAndMountDanmaku(assUrl, art);
                     });
                 }
 
@@ -1030,6 +1011,10 @@ const FileList: React.FC = () => {
                 });
 
                 art.on('destroy', () => {
+                    if (danmakuAbortRef.current) {
+                        danmakuAbortRef.current.abort();
+                        danmakuAbortRef.current = null;
+                    }
                     if (danmakuRef.current) {
                         danmakuRef.current.stop();
                         danmakuRef.current = null;

@@ -175,19 +175,20 @@ func (m *Manager) CheckForUpdate(ctx context.Context, includePrerelease bool) (*
 // DownloadUpdate 下载可用的更新
 // 通过 remotetools 管理下载：构造 config JSON 并 merge 进 remotetools 实例
 func (m *Manager) DownloadUpdate(ctx context.Context) error {
-	m.mu.RLock()
+	m.mu.Lock()
 	info := m.availableInfo
-	m.mu.RUnlock()
-
 	if info == nil {
+		m.mu.Unlock()
 		return fmt.Errorf("没有可用的更新")
 	}
-
 	if len(info.DownloadURLs) == 0 {
+		m.mu.Unlock()
 		return fmt.Errorf("没有可用的下载链接")
 	}
-
-	m.mu.Lock()
+	if m.state == UpdateStateDownloading {
+		m.mu.Unlock()
+		return fmt.Errorf("更新正在下载中，请勿重复操作")
+	}
 	m.state = UpdateStateDownloading
 	m.lastError = ""
 	m.mu.Unlock()
@@ -455,11 +456,38 @@ type launcherState struct {
 	MaxRetries       int    `json:"max_retries"`
 }
 
-// saveLauncherState 保存启动器状态
+// saveLauncherState 原子保存启动器状态，避免断电或崩溃损坏状态文件
 func saveLauncherState(path string, state *launcherState) error {
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0644)
+	tmpFile, err := os.CreateTemp(filepath.Dir(path), ".launcher-state-*.json.tmp")
+	if err != nil {
+		return os.WriteFile(path, data, 0644)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	_ = os.Chmod(tmpPath, 0644)
+	if err := os.Rename(tmpPath, path); err != nil {
+		return os.WriteFile(path, data, 0644)
+	}
+	cleanupTmp = false
+	return nil
 }

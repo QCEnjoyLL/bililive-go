@@ -16,7 +16,8 @@ export type SSEEventType =
   | 'update_downloading'
   | 'update_ready'
   | 'update_error'
-  | 'danmaku';
+  | 'danmaku'
+  | 'pipeline_task_update';
 
 // SSE 消息结构
 export interface SSEMessage {
@@ -42,6 +43,7 @@ class SSEManager {
   private reconnectAttempts = 0;
   private maxReconnectAttempts = 10;
   private reconnectDelay = 1000; // 初始重连延迟 1 秒
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private isConnecting = false;
   private baseUrl: string;
 
@@ -145,6 +147,11 @@ class SSEManager {
         this.handleMessage('danmaku', event.data);
       });
 
+      // 监听 pipeline_task_update 事件（后处理任务更新）
+      this.eventSource.addEventListener('pipeline_task_update', (event: MessageEvent) => {
+        this.handleMessage('pipeline_task_update', event.data);
+      });
+
     } catch (error) {
       console.error('[SSE] Failed to create EventSource:', error);
       this.isConnecting = false;
@@ -194,10 +201,20 @@ class SSEManager {
     }
   }
 
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
   /**
    * 安排重连
    */
   private scheduleReconnect(): void {
+    if (this.reconnectTimer !== null) {
+      return;
+    }
     if (this.reconnectAttempts >= this.maxReconnectAttempts) {
       console.error('[SSE] Max reconnect attempts reached');
       return;
@@ -207,7 +224,8 @@ class SSEManager {
     const delay = Math.min(this.reconnectDelay * Math.pow(2, this.reconnectAttempts - 1), 30000);
     console.log(`[SSE] Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})`);
 
-    setTimeout(() => {
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
       if (this.subscriptions.size > 0) {
         this.connect();
       }
@@ -234,8 +252,9 @@ class SSEManager {
       callback,
     });
 
-    // 如果这是第一个订阅者，建立连接
-    if (this.subscriptions.size === 1 && !this.eventSource && !this.isConnecting) {
+    // 只要当前没有活动连接且没有排队中的重连，即重置退避计数并建立连接（避免耗尽重试后永久假死）
+    if (!this.eventSource && !this.isConnecting && this.reconnectTimer === null) {
+      this.reconnectAttempts = 0;
       this.connect();
     }
 
@@ -251,12 +270,16 @@ class SSEManager {
     this.subscriptions.delete(subscriptionId);
     console.log(`[SSE] Unsubscribed: ${subscriptionId}, total subscribers: ${this.subscriptions.size}`);
 
-    // 如果没有订阅者了，关闭连接
-    if (this.subscriptions.size === 0 && this.eventSource) {
-      console.log('[SSE] No subscribers, closing connection');
-      this.eventSource.close();
-      this.eventSource = null;
+    // 如果没有订阅者了，清理重连定时器并关闭连接
+    if (this.subscriptions.size === 0) {
+      this.clearReconnectTimer();
+      this.isConnecting = false;
       this.reconnectAttempts = 0;
+      if (this.eventSource) {
+        console.log('[SSE] No subscribers, closing connection');
+        this.eventSource.close();
+        this.eventSource = null;
+      }
     }
   }
 
@@ -278,10 +301,12 @@ class SSEManager {
    * 强制重连
    */
   public reconnect(): void {
+    this.clearReconnectTimer();
     if (this.eventSource) {
       this.eventSource.close();
       this.eventSource = null;
     }
+    this.isConnecting = false;
     this.reconnectAttempts = 0;
     if (this.subscriptions.size > 0) {
       this.connect();

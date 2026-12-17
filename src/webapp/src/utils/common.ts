@@ -4,6 +4,17 @@
  * @Description: common utils
  */
 
+let redirectingToLogin = false;
+
+function handleUnauthorizedRedirect() {
+    if (redirectingToLogin || window.location.pathname.startsWith('/login')) {
+        return;
+    }
+    redirectingToLogin = true;
+    const next = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    window.location.replace(`/login?next=${encodeURIComponent(next)}`);
+}
+
 function customFetch(arg1: Parameters<typeof fetch>[0], ...args: any[]) {
     return new Promise((resolve, reject) => {
         fetch.call(null, arg1, ...args)
@@ -11,6 +22,9 @@ function customFetch(arg1: Parameters<typeof fetch>[0], ...args: any[]) {
                 if (rsp.ok) {
                     return rsp.json();
                 } else {
+                    if (rsp.status === 401) {
+                        handleUnauthorizedRedirect();
+                    }
                     // Try to parse error message from JSON or text
                     const clonedRsp = rsp.clone();
                     let errMsg = '';
@@ -33,7 +47,9 @@ function customFetch(arg1: Parameters<typeof fetch>[0], ...args: any[]) {
                 resolve(data);
             })
             .catch(err => {
-                Utils.alertError(err);
+                if ((err as { status?: number })?.status !== 401) {
+                    Utils.alertError(err);
+                }
                 reject(err);
             });
     });

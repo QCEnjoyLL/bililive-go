@@ -60,16 +60,20 @@ func (l *listener) Start() error {
 	if !atomic.CompareAndSwapUint32(&l.state, begin, pending) {
 		return nil
 	}
-	defer atomic.CompareAndSwapUint32(&l.state, pending, running)
 
 	l.ed.DispatchEvent(events.NewEvent(ListenStart, l.Live))
 	l.refresh()
+	if !atomic.CompareAndSwapUint32(&l.state, pending, running) {
+		// 在 refresh 期间已被 Close() 置为 stopped，直接退出，不再启动后台轮询协程
+		return nil
+	}
 	bilisentry.Go(func() { l.run() })
 	return nil
 }
 
 func (l *listener) Close() {
-	if !atomic.CompareAndSwapUint32(&l.state, running, stopped) {
+	if !atomic.CompareAndSwapUint32(&l.state, running, stopped) &&
+		!atomic.CompareAndSwapUint32(&l.state, pending, stopped) {
 		return
 	}
 	l.ed.DispatchEvent(events.NewEvent(ListenStop, l.Live))

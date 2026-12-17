@@ -326,11 +326,21 @@ func (w *WrappedLive) GetInfo() (*Info, error) {
 	w.notifyWaiters(i, err)
 
 	if err != nil {
-		if info, err2 := w.cache.Get(w); err2 == nil {
-			// 将错误信息存到 LastError 而非 RoomName
-			// 避免错误文本出现在录制文件名中
-			info.(*Info).LastError = err.Error()
+		if w.cache != nil {
+			if info, err2 := w.cache.Get(w); err2 == nil {
+				if oldInfo, ok := info.(*Info); ok && oldInfo != nil {
+					// 拷贝后再更新 LastError，避免无锁修改其他协程正在读取的 *Info
+					copied := *oldInfo
+					copied.LastError = err.Error()
+					w.cache.Set(w, &copied)
+				}
+			}
 		}
+		// 失败路径同样更新最后请求时间，防止调度器绕过配置间隔每 ~3 秒高频重试
+		w.mu.Lock()
+		w.lastRequestAt = time.Now()
+		w.mu.Unlock()
+		w.dispatchSchedulerRefreshEvent()
 		return nil, err
 	}
 	if w.cache != nil {

@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/bililive-go/bililive-go/src/live"
 )
+
+var btoolsHTTPClient = &http.Client{Timeout: 15 * time.Second}
 
 var btoolsConsts = struct {
 	port      int
@@ -77,7 +80,7 @@ func (l *btoolsLive) fetchChannelInfo() (channelInfo ChannelInfo, err error) {
 	}
 	req.Header.Set("Authorization", btoolsConsts.authToken)
 
-	resp, doErr := http.DefaultClient.Do(req)
+	resp, doErr := btoolsHTTPClient.Do(req)
 	if doErr != nil {
 		err = doErr
 		return
@@ -110,7 +113,7 @@ func (l *btoolsLive) fetchLiveInfo() (liveInfo liveInfoResp, err error) {
 	}
 	req.Header.Set("Authorization", btoolsConsts.authToken)
 
-	resp, doErr := http.DefaultClient.Do(req)
+	resp, doErr := btoolsHTTPClient.Do(req)
 	if doErr != nil {
 		return liveInfo, doErr
 	}
@@ -139,7 +142,7 @@ func (l *btoolsLive) fetchStreamInfo() (streamInfo streamInfoResp, err error) {
 	}
 	req.Header.Set("Authorization", btoolsConsts.authToken)
 
-	resp, doErr := http.DefaultClient.Do(req)
+	resp, doErr := btoolsHTTPClient.Do(req)
 	if doErr != nil {
 		return streamInfo, doErr
 	}

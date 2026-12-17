@@ -59,3 +59,32 @@ func TestWebAuthAppliesConfigChangesWithoutRebuildingMiddleware(t *testing.T) {
 	configs.SetCurrentConfig(nil)
 	require.Equal(t, http.StatusServiceUnavailable, request("", ""))
 }
+
+func TestWebAuthSessionInvalidatedAfterPasswordChange(t *testing.T) {
+	webAuthSessions = &webAuthSessionStore{sessions: map[string]webAuthSession{}}
+	setWebAuthTestConfig(t, configs.RPCAuth{Enable: true, Username: "admin", Password: "old-password"})
+	auth := configs.GetCurrentConfig().RPC.Auth
+	token, _, err := webAuthSessions.create(auth.Username, webAuthCredentialHash(auth))
+	require.NoError(t, err)
+
+	handler := webAuthMiddleware()(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+
+	reqWithCookie := func() int {
+		req := httptest.NewRequest(http.MethodGet, "/api/info", nil)
+		req.AddCookie(&http.Cookie{Name: webAuthCookieName, Value: token})
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, req)
+		return recorder.Code
+	}
+
+	require.Equal(t, http.StatusNoContent, reqWithCookie())
+
+	_, err = configs.UpdateTransient(func(c *configs.Config) error {
+		c.RPC.Auth.Password = "new-password"
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusUnauthorized, reqWithCookie())
+}

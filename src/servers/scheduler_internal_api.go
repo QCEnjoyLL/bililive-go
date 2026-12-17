@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"strings"
 
 	"github.com/bililive-go/bililive-go/src/pkg/internalapi"
 )
@@ -13,7 +14,7 @@ type schedulerInternalAPIContextKey struct{}
 func schedulerInternalAPIMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rewrittenPath, ok := internalapi.RewriteSchedulerAPIPath(r.URL.Path)
-		if !ok || !isLoopbackRemoteAddr(r.RemoteAddr) {
+		if !ok || !isLoopbackRemoteAddr(r.RemoteAddr) || hasProxyForwardHeaders(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -50,4 +51,10 @@ func isLoopbackRemoteAddr(remoteAddr string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+func hasProxyForwardHeaders(r *http.Request) bool {
+	return strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
+		strings.TrimSpace(r.Header.Get("Forwarded")) != "" ||
+		strings.TrimSpace(r.Header.Get("X-Real-IP")) != ""
 }

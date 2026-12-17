@@ -836,7 +836,7 @@ func getRawConfig(writer http.ResponseWriter, r *http.Request) {
 
 func putRawConfig(writer http.ResponseWriter, r *http.Request) {
 	inst := instance.GetInstance(r.Context())
-	b, err := io.ReadAll(r.Body)
+	b, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
 	if err != nil {
 		writeJsonWithStatusCode(writer, http.StatusBadRequest, commonResp{
 			ErrNo:  http.StatusBadRequest,
@@ -846,19 +846,39 @@ func putRawConfig(writer http.ResponseWriter, r *http.Request) {
 	}
 	ctx := inst.Ctx
 	var jsonBody map[string]any
-	json.Unmarshal(b, &jsonBody)
-	newConfig, err := configs.NewConfigWithBytes([]byte(jsonBody["config"].(string)))
+	if err := json.Unmarshal(b, &jsonBody); err != nil {
+		writeJsonWithStatusCode(writer, http.StatusBadRequest, commonResp{
+			ErrNo:  http.StatusBadRequest,
+			ErrMsg: "无效的JSON格式: " + err.Error(),
+		})
+		return
+	}
+	rawCfg, ok := jsonBody["config"].(string)
+	if !ok {
+		writeJsonWithStatusCode(writer, http.StatusBadRequest, commonResp{
+			ErrNo:  http.StatusBadRequest,
+			ErrMsg: "缺少有效的 config 字段",
+		})
+		return
+	}
+	newConfig, err := configs.NewConfigWithBytes([]byte(rawCfg))
 	if err != nil {
-		writeJsonWithStatusCode(writer, http.StatusInternalServerError, commonResp{
-			ErrNo:  http.StatusInternalServerError,
+		writeJsonWithStatusCode(writer, http.StatusBadRequest, commonResp{
+			ErrNo:  http.StatusBadRequest,
 			ErrMsg: err.Error(),
 		})
 		return
 	}
 	oldConfig := configs.GetCurrentConfig()
-	oldConfig.RefreshLiveRoomIndexCache()
 	// 继承原配置的文件路径
 	newConfig.File = oldConfig.File
+	if err := newConfig.Verify(); err != nil {
+		writeJsonWithStatusCode(writer, http.StatusBadRequest, commonResp{
+			ErrNo:  http.StatusBadRequest,
+			ErrMsg: err.Error(),
+		})
+		return
+	}
 	// 预先将旧配置中的 LiveId 迁移到新配置（相同 URL）
 	oldMap := make(map[string]configs.LiveRoom, len(oldConfig.LiveRooms))
 	for _, room := range oldConfig.LiveRooms {
@@ -1375,6 +1395,13 @@ func previewOutputTmpl(writer http.ResponseWriter, r *http.Request) {
 
 	// 使用默认模板如果未提供
 	templateStr := req.Template
+	if len(templateStr) > 4096 {
+		writeJsonWithStatusCode(writer, http.StatusBadRequest, commonResp{
+			ErrNo:  http.StatusBadRequest,
+			ErrMsg: "模板内容过长",
+		})
+		return
+	}
 	if templateStr == "" {
 		templateStr = `{{ .Live.GetPlatformCNName }}/{{ with .Live.GetOptions.NickName }}{{ . | filenameFilter }}{{ else }}{{ .HostName | filenameFilter }}{{ end }}/[{{ now | date "2006-01-02 15-04-05"}}][{{ .HostName | filenameFilter }}][{{ .RoomName | filenameFilter }}].flv`
 	}

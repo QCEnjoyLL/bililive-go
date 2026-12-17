@@ -164,6 +164,11 @@ func (c *DouyinClient) readLoopWithReconnect(ctx context.Context, realRoomID, tt
 	defer func() {
 		c.mu.Lock()
 		c.running = false
+		if c.conn != nil {
+			_ = c.conn.Close()
+			c.conn = nil
+		}
+		c.closeOnce.Do(func() { close(c.done) })
 		c.mu.Unlock()
 	}()
 
@@ -239,6 +244,11 @@ func (c *DouyinClient) readLoopWithReconnect(ctx context.Context, realRoomID, tt
 		}
 
 		c.mu.Lock()
+		if !c.running {
+			c.mu.Unlock()
+			_ = conn.Close()
+			return
+		}
 		if c.conn != nil {
 			c.conn.Close()
 		}

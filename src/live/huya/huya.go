@@ -54,6 +54,7 @@ func (l *Live) GetHtmlBody() (htmlBody string, err error) {
 		return
 	}
 	if html.StatusCode != http.StatusOK {
+		internal.DrainAndClose(html)
 		err = fmt.Errorf("status code: %d", html.StatusCode)
 		return
 	}

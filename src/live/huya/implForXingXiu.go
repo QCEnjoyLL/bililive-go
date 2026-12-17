@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bililive-go/bililive-go/src/live"
+	"github.com/bililive-go/bililive-go/src/live/internal"
 	"github.com/bililive-go/bililive-go/src/pkg/utils"
 	"github.com/hr3lxphr6j/requests"
 	"github.com/tidwall/gjson"
@@ -113,6 +114,7 @@ func (l *Live) getJsonFromBody(htmlBody string) (result *gjson.Result, err error
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return nil, live.ErrRoomNotExist
 	}
 	body, err := resp.Text()

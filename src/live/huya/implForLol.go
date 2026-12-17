@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bililive-go/bililive-go/src/live"
+	"github.com/bililive-go/bililive-go/src/live/internal"
 	"github.com/bililive-go/bililive-go/src/pkg/utils"
 	"github.com/hr3lxphr6j/requests"
 	"github.com/tidwall/gjson"
@@ -55,6 +56,7 @@ func GetStreamInfos_ForLol(l *Live) (infos []*live.StreamUrlInfo, err error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return nil, fmt.Errorf("status code: %d", resp.StatusCode)
 	}
 	body, err := resp.Text()

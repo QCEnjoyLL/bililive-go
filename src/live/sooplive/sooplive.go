@@ -323,6 +323,7 @@ func (l *Live) fetchPageMeta() (*pageMeta, error) {
 		return nil, fmt.Errorf("请求 Soop 播放页失败: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return nil, fmt.Errorf("soop 播放页返回异常状态码: %d", resp.StatusCode)
 	}
 
@@ -392,6 +393,7 @@ func (l *Live) fetchChannelInfo(channel, broadNo string) (*channelInfo, error) {
 		return nil, fmt.Errorf("请求 Soop 播放信息接口失败: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return nil, fmt.Errorf("soop 播放信息接口返回异常状态码: %d", resp.StatusCode)
 	}
 
@@ -454,6 +456,7 @@ func (l *Live) fetchAid(channel, broadNo, quality string) (string, int, error) {
 		return "", 0, fmt.Errorf("请求 Soop AID 接口失败: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return "", 0, fmt.Errorf("soop AID 接口返回异常状态码: %d", resp.StatusCode)
 	}
 
@@ -486,6 +489,7 @@ func (l *Live) fetchViewURL(rmd, cdn, broadNo, quality string) (string, error) {
 		return "", fmt.Errorf("请求 Soop 调度接口失败: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return "", fmt.Errorf("soop 调度接口返回异常状态码: %d", resp.StatusCode)
 	}
 

@@ -343,14 +343,21 @@ func startBTools() error {
 
 	blog.GetLogger().Infoln("Starting bililive-tools server…")
 
-	// 设置状态为已就绪（服务已启动）
-	currentBToolsStatus.Store(int32(BToolsStatusReady))
+	btoolsRegistered := false
+	defer func() {
+		if btoolsRegistered {
+			UnregisterProcess("bililive-tools")
+		}
+		currentBToolsStatus.Store(int32(BToolsStatusFailed))
+	}()
 
 	// 在 Windows 下使用 Job Object，确保主进程退出时子进程被一并终止
 	// 使用 runWithKillOnCloseAndGetPID 来获取进程 PID
 	return runWithKillOnCloseAndGetPID(cmd, func(pid int) {
-		// 使用通用的进程跟踪器注册子进程
+		// 进程真正启动后再置为就绪并注册跟踪器，避免残留无效 PID
+		currentBToolsStatus.Store(int32(BToolsStatusReady))
 		RegisterProcess("bililive-tools", pid, ProcessCategoryBTools)
+		btoolsRegistered = true
 		blog.GetLogger().Infof("bililive-tools process started with PID: %d", pid)
 	})
 }
@@ -438,7 +445,8 @@ func startScheduler() {
 	if host == "" || host == "0.0.0.0" || host == "::" {
 		host = "localhost"
 	}
-	apiURL := schedulerAPIURL("http://"+net.JoinHostPort(host, port), cfg.RPC.Auth.Enable)
+	// 始终使用内部令牌路径，避免运行期在线开启 Web 鉴权后调度器持续 401 失联
+	apiURL := schedulerAPIURL("http://"+net.JoinHostPort(host, port), true)
 	dbPath := filepath.Join(cfg.AppDataPath, "db", "scheduler.db")
 
 	// Clean up stale port file from previous run
@@ -581,19 +589,36 @@ func FixFlvByBililiveRecorderWithPID(ctx context.Context, fileName string, onPID
 		onPID(cmd.Process.Pid)
 	}
 
+	// 监听 ctx 取消并终止子进程，避免任务取消后修复进程滞留
+	watchDone := make(chan struct{})
+	if ctx != nil {
+		go func() {
+			select {
+			case <-ctx.Done():
+				if cmd.Process != nil {
+					_ = killProcessTree(cmd.Process.Pid)
+				}
+			case <-watchDone:
+			}
+		}()
+	}
+
 	// 读取 stdout
 	out, readErr := io.ReadAll(stdout)
 	if readErr != nil {
 		// 仍需等待进程结束
-		cmd.Wait()
+		_ = cmd.Wait()
+		close(watchDone)
 		err = fmt.Errorf("failed to read stdout: %w", readErr)
 		return
 	}
 
 	// 等待进程结束
 	if err = cmd.Wait(); err != nil {
+		close(watchDone)
 		return
 	}
+	close(watchDone)
 
 	outJson := gjson.ParseBytes(out)
 	if !outJson.Exists() {
@@ -671,21 +696,35 @@ func FixFlvByBililiveRecorderWithPID(ctx context.Context, fileName string, onPID
 
 	// 判定：分段总和 >= 原始大小的 90%
 	if total*10 >= origSize*9 {
-		// 成功：删除原始文件
-		if remErr := os.Remove(fileName); remErr != nil {
-			blog.GetLogger().WithError(remErr).Warnf("failed to remove original file: %s", fileName)
-		}
-		// 重命名输出文件, 去掉中间的 .fix_p 部分
-		// 如果输出文件只有一个，则直接使用原文件名
 		if len(outFiles) == 1 {
-			os.Rename(outFiles[0], fileName)
+			// 先备份原文件再替换，避免 Rename 失败导致原录像永久丢失
+			backupPath := fileName + ".orig.bak"
+			if renErr := os.Rename(fileName, backupPath); renErr != nil {
+				err = fmt.Errorf("failed to backup original file before replacing: %w", renErr)
+				return
+			}
+			if renErr := os.Rename(outFiles[0], fileName); renErr != nil {
+				_ = os.Rename(backupPath, fileName)
+				err = fmt.Errorf("failed to rename fixed file into place: %w", renErr)
+				return
+			}
+			if remErr := os.Remove(backupPath); remErr != nil {
+				blog.GetLogger().WithError(remErr).Warnf("failed to remove backup file: %s", backupPath)
+			}
 		} else {
-			outputFiles = []string{}
+			renamedFiles := make([]string, 0, len(outFiles))
 			for _, f := range outFiles {
 				newName := strings.ReplaceAll(f, ".fix_p", "")
-				os.Rename(f, newName)
-				outputFiles = append(outputFiles, newName)
+				if renErr := os.Rename(f, newName); renErr != nil {
+					err = fmt.Errorf("failed to rename fixed part %s -> %s: %w", f, newName, renErr)
+					return
+				}
+				renamedFiles = append(renamedFiles, newName)
 			}
+			if remErr := os.Remove(fileName); remErr != nil {
+				blog.GetLogger().WithError(remErr).Warnf("failed to remove original file: %s", fileName)
+			}
+			outputFiles = renamedFiles
 		}
 		return
 	}

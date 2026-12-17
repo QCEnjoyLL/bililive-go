@@ -12,6 +12,7 @@ import {
   ClearOutlined,
   StopOutlined
 } from '@ant-design/icons';
+import { subscribeSSE, unsubscribeSSE, SSEMessage } from '../../utils/sse';
 import './index.css';
 
 const { Text, Paragraph } = Typography;
@@ -101,7 +102,7 @@ interface PipelineTaskListState {
 
 class PipelineTaskList extends Component<object, PipelineTaskListState> {
   private pollInterval: ReturnType<typeof setInterval> | null = null;
-  private eventSource: EventSource | null = null;
+  private sseSubId: string | null = null;
 
   constructor(props: object) {
     super(props);
@@ -118,54 +119,24 @@ class PipelineTaskList extends Component<object, PipelineTaskListState> {
     this.loadData();
     // 每30秒刷新一次（有 SSE 实时更新后可以降低轮询频率）
     this.pollInterval = setInterval(() => this.loadData(), 30000);
-    // 订阅 SSE 事件
-    this.connectSSE();
+    // 复用全局 SSEManager，避免自建 EventSource 造成孤儿连接泄漏
+    this.sseSubId = subscribeSSE('*', 'pipeline_task_update', (message: SSEMessage) => {
+      if (message.data) {
+        this.handleTaskUpdate(message.data as PipelineTask);
+      }
+    });
   }
 
   componentWillUnmount() {
     if (this.pollInterval) {
       clearInterval(this.pollInterval);
+      this.pollInterval = null;
     }
-    if (this.eventSource) {
-      this.eventSource.close();
+    if (this.sseSubId) {
+      unsubscribeSSE(this.sseSubId);
+      this.sseSubId = null;
     }
   }
-
-  // 连接 SSE 事件源
-  connectSSE = () => {
-    try {
-      this.eventSource = new EventSource('/api/sse');
-
-      // 处理 Pipeline 任务更新事件
-      this.eventSource.addEventListener('pipeline_task_update', (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          if (data.data) {
-            this.handleTaskUpdate(data.data as PipelineTask);
-          }
-        } catch (error) {
-          console.error('Failed to parse pipeline task update:', error);
-        }
-      });
-
-      this.eventSource.addEventListener('connected', () => {
-        console.log('SSE connected for pipeline tasks');
-      });
-
-      this.eventSource.onerror = () => {
-        console.warn('SSE connection error, will retry...');
-        // 关闭当前连接，依赖轮询作为备用
-        if (this.eventSource) {
-          this.eventSource.close();
-          this.eventSource = null;
-        }
-        // 5秒后重连
-        setTimeout(() => this.connectSSE(), 5000);
-      };
-    } catch (error) {
-      console.error('Failed to connect SSE:', error);
-    }
-  };
 
   // 处理单个任务更新
   handleTaskUpdate = (updatedTask: PipelineTask) => {

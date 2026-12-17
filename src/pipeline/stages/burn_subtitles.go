@@ -1,19 +1,14 @@
 package stages
 
 import (
-	"bufio"
-	"context"
+	"bytes"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/bililive-go/bililive-go/src/pipeline"
-	bilisentry "github.com/bililive-go/bililive-go/src/pkg/sentry"
 	"github.com/bililive-go/bililive-go/src/pkg/utils"
 	"github.com/sirupsen/logrus"
 )
@@ -91,9 +86,9 @@ func (s *BurnSubtitlesStage) Execute(ctx *pipeline.PipelineContext, input []pipe
 			continue
 		}
 
-		// 确定输出文件名（.mkv）
-		ext := strings.ToLower(filepath.Ext(file.Path))
-		base := strings.TrimSuffix(file.Path, ext)
+		// 确定输出文件名（.mkv，按原始大小写后缀裁剪）
+		rawExt := filepath.Ext(file.Path)
+		base := strings.TrimSuffix(file.Path, rawExt)
 		outputPath := base + ".mkv"
 
 		// 如果输出路径与输入路径相同（已经是 .mkv），使用临时名
@@ -108,9 +103,6 @@ func (s *BurnSubtitlesStage) Execute(ctx *pipeline.PipelineContext, input []pipe
 
 		ctx.Logger.Infof("烧录字幕: %s + %s -> %s", file.Path, filepath.Base(assPath), outputPath)
 
-		// 获取视频时长用于进度计算
-		duration := s.getVideoDuration(ctx.Ctx, ffmpegPath, file.Path)
-
 		// 构建 FFmpeg 命令
 		escapedAssPath := escapeAssPath(assPath)
 		vfArg := fmt.Sprintf("ass=%s", escapedAssPath)
@@ -123,7 +115,6 @@ func (s *BurnSubtitlesStage) Execute(ctx *pipeline.PipelineContext, input []pipe
 			"-preset", s.preset,
 			"-c:a", "copy",
 			"-y",
-			"-progress", "pipe:1",
 			tempFile,
 		}
 
@@ -134,36 +125,12 @@ func (s *BurnSubtitlesStage) Execute(ctx *pipeline.PipelineContext, input []pipe
 		s.commands = append(s.commands, cmdStr)
 
 		cmd := exec.CommandContext(ctx.Ctx, ffmpegPath, args...)
+		var stderrBuf bytes.Buffer
+		cmd.Stderr = &stderrBuf
 
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			s.logs += fmt.Sprintf("创建输出管道失败: %s\n", err.Error())
-			return nil, fmt.Errorf("failed to create stdout pipe: %w", err)
-		}
-
-		stderr, err := cmd.StderrPipe()
-		if err != nil {
-			s.logs += fmt.Sprintf("创建错误管道失败: %s\n", err.Error())
-			return nil, fmt.Errorf("failed to create stderr pipe: %w", err)
-		}
-
-		if err := cmd.Start(); err != nil {
-			s.logs += fmt.Sprintf("启动 ffmpeg 失败: %s\n", err.Error())
-			return nil, fmt.Errorf("failed to start ffmpeg: %w", err)
-		}
-
-		// 解析进度（后台）
-		bilisentry.GoWithContext(ctx.Ctx, func(goCtx context.Context) {
-			s.parseProgress(goCtx, stdout, duration)
-		})
-
-		// 读取 stderr 用于错误诊断
-		stderrBytes, _ := io.ReadAll(stderr)
-
-		// 等待命令完成
-		if err := cmd.Wait(); err != nil {
+		if err := cmd.Run(); err != nil {
 			os.Remove(tempFile)
-			stderrOutput := string(stderrBytes)
+			stderrOutput := stderrBuf.String()
 			s.logs += fmt.Sprintf("ffmpeg 烧录失败: %s - %s\n", file.Path, err.Error())
 			s.logs += fmt.Sprintf("ffmpeg stderr: %s\n", stderrOutput)
 			ctx.Logger.Errorf("ffmpeg stderr: %s", stderrOutput)
@@ -220,8 +187,8 @@ func (s *BurnSubtitlesStage) Execute(ctx *pipeline.PipelineContext, input []pipe
 
 // findAssFile 查找与视频文件同名的 .ass 字幕文件
 func (s *BurnSubtitlesStage) findAssFile(videoPath string) string {
-	ext := strings.ToLower(filepath.Ext(videoPath))
-	base := strings.TrimSuffix(videoPath, ext)
+	rawExt := filepath.Ext(videoPath)
+	base := strings.TrimSuffix(videoPath, rawExt)
 	assPath := base + ".ass"
 	if _, err := os.Stat(assPath); err == nil {
 		return assPath
@@ -240,53 +207,6 @@ func escapeAssPath(path string) string {
 	escaped = strings.ReplaceAll(escaped, "'", "\\'")
 	// 3. 用单引号包裹，保护所有特殊字符: ^ [] = ; , # ! 空格 Emoji 等
 	return "'" + escaped + "'"
-}
-
-// getVideoDuration 获取视频时长（秒）
-func (s *BurnSubtitlesStage) getVideoDuration(ctx context.Context, ffmpegPath, inputFile string) float64 {
-	cmd := exec.CommandContext(ctx, ffmpegPath,
-		"-i", inputFile,
-		"-hide_banner",
-	)
-
-	output, _ := cmd.CombinedOutput()
-
-	// 解析 Duration: HH:MM:SS.ms
-	re := regexp.MustCompile(`Duration: (\d{2}):(\d{2}):(\d{2})\.(\d{2})`)
-	matches := re.FindStringSubmatch(string(output))
-	if len(matches) < 5 {
-		return 0
-	}
-
-	hours, _ := strconv.ParseFloat(matches[1], 64)
-	minutes, _ := strconv.ParseFloat(matches[2], 64)
-	seconds, _ := strconv.ParseFloat(matches[3], 64)
-	ms, _ := strconv.ParseFloat(matches[4], 64)
-
-	return hours*3600 + minutes*60 + seconds + ms/100
-}
-
-// parseProgress 解析 ffmpeg 进度输出
-func (s *BurnSubtitlesStage) parseProgress(ctx context.Context, stdout io.Reader, totalDuration float64) {
-	scanner := bufio.NewScanner(stdout)
-	re := regexp.MustCompile(`out_time_us=(\d+)`)
-
-	for scanner.Scan() {
-		select {
-		case <-ctx.Done():
-			return
-		default:
-		}
-
-		line := scanner.Text()
-		matches := re.FindStringSubmatch(line)
-		if len(matches) >= 2 && totalDuration > 0 {
-			timeUs, _ := strconv.ParseFloat(matches[1], 64)
-			currentTime := timeUs / 1000000
-			progress := (currentTime / totalDuration) * 100
-			_ = progress // 可以通过回调上报进度
-		}
-	}
 }
 
 func (s *BurnSubtitlesStage) GetCommands() []string {

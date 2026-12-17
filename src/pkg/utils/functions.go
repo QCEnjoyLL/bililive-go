@@ -25,6 +25,9 @@ func getFunctionList(config *configs.Config) map[string]any {
 
 func GetFuncMap(config *configs.Config) template.FuncMap {
 	funcs := sprig.TxtFuncMap()
+	// 禁止在文件名模板中读取进程环境变量，防止通过预览或配置泄露密钥
+	delete(funcs, "env")
+	delete(funcs, "expandenv")
 	for key, fn := range getFunctionList(config) {
 		funcs[key] = fn
 	}

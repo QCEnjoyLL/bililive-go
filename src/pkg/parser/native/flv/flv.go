@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"runtime/debug"
 	"sync"
+	"time"
 
 	"github.com/bililive-go/bililive-go/src/configs"
 	"github.com/bililive-go/bililive-go/src/instance"
@@ -46,9 +48,14 @@ type builder struct{}
 
 func (b *builder) Build(cfg map[string]string, logger *livelogger.LiveLogger) (parser.Parser, error) {
 	audioOnly := cfg["audio_only"] == "true"
+	transport := &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
 	return &Parser{
 		Metadata:  Metadata{},
-		hc:        &http.Client{},
+		hc:        &http.Client{Transport: transport},
 		stopCh:    make(chan struct{}),
 		closeOnce: new(sync.Once),
 		audioOnly: audioOnly,
@@ -71,6 +78,9 @@ type Parser struct {
 	hc        *http.Client
 	stopCh    chan struct{}
 	closeOnce *sync.Once
+	cancelMu  sync.Mutex
+	reqCancel context.CancelFunc
+	respBody  io.ReadCloser
 	audioOnly bool
 	logger    *livelogger.LiveLogger
 }
@@ -84,9 +94,28 @@ func (p *Parser) ParseLiveStream(ctx context.Context, streamUrlInfo *live.Stream
 		}
 	}
 
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	p.cancelMu.Lock()
+	select {
+	case <-p.stopCh:
+		p.cancelMu.Unlock()
+		reqCancel()
+		return nil
+	default:
+		p.reqCancel = reqCancel
+	}
+	p.cancelMu.Unlock()
+	defer func() {
+		reqCancel()
+		p.cancelMu.Lock()
+		p.reqCancel = nil
+		p.respBody = nil
+		p.cancelMu.Unlock()
+	}()
+
 	url := streamUrlInfo.Url
 	// init input
-	req, err := http.NewRequest("GET", url.String(), nil)
+	req, err := http.NewRequestWithContext(reqCtx, "GET", url.String(), nil)
 	if err != nil {
 		return err
 	}
@@ -99,6 +128,16 @@ func (p *Parser) ParseLiveStream(ctx context.Context, streamUrlInfo *live.Stream
 	if err != nil {
 		return err
 	}
+	p.cancelMu.Lock()
+	select {
+	case <-p.stopCh:
+		p.cancelMu.Unlock()
+		_ = resp.Body.Close()
+		return nil
+	default:
+		p.respBody = resp.Body
+	}
+	p.cancelMu.Unlock()
 	defer resp.Body.Close()
 	p.i = reader.New(resp.Body)
 	defer p.i.Free()
@@ -112,12 +151,22 @@ func (p *Parser) ParseLiveStream(ctx context.Context, streamUrlInfo *live.Stream
 	defer f.Close()
 
 	// start parse
-	return p.doParse(ctx)
+	return p.doParse(reqCtx)
 }
 
 func (p *Parser) Stop() error {
 	p.closeOnce.Do(func() {
 		close(p.stopCh)
+		p.cancelMu.Lock()
+		cancel := p.reqCancel
+		body := p.respBody
+		p.cancelMu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		if body != nil {
+			_ = body.Close()
+		}
 	})
 	return nil
 }

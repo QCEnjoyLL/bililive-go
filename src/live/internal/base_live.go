@@ -3,6 +3,7 @@ package internal
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/url"
 	"time"
 
@@ -129,6 +130,15 @@ func (a *BaseLive) GetInfoWithInterval(ctx context.Context) (*live.Info, error) 
 // Close 默认实现，不做任何事情
 // 实际的资源释放在 WrappedLive 中处理
 func (a *BaseLive) Close() {}
+
+// DrainAndClose 排空并关闭非 200 HTTP 响应体，避免阻止连接复用导致 goroutine/内存泄漏。
+func DrainAndClose(resp *requests.Response) {
+	if resp == nil || resp.Response == nil || resp.Body == nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	_ = resp.Body.Close()
+}
 
 // TODO: remove this method
 func (a *BaseLive) GetStreamUrls() ([]*url.URL, error) {

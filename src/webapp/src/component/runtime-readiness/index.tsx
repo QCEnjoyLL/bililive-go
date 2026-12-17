@@ -88,6 +88,13 @@ const RuntimeReadinessBanner: React.FC = () => {
         });
       }, 1000);
     };
+    let timer: number | null = null;
+    const stopPolling = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
     const load = async () => {
       try {
         const data = await api.getRuntimeReadiness() as RuntimeReadiness;
@@ -102,6 +109,10 @@ const RuntimeReadinessBanner: React.FC = () => {
           } else if (!seenUnavailableRef.current) {
             setVisible(false);
           }
+          // 所有组件全部就绪后停止周期轮询，避免长期挂机发送无效请求
+          if (data.all_ready) {
+            stopPolling();
+          }
           return;
         }
 
@@ -115,11 +126,11 @@ const RuntimeReadinessBanner: React.FC = () => {
       }
     };
 
+    timer = window.setInterval(load, 5000);
     load();
-    const timer = window.setInterval(load, 5000);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stopPolling();
       stopReadyCountdown();
     };
   }, [dismissedStatus]);

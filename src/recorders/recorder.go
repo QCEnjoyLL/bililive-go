@@ -383,8 +383,27 @@ func (r *recorder) tryRecord(ctx context.Context) {
 	}
 	r.resetRetryLogState()
 
-	obj, _ := r.cache.Get(r.Live)
-	info := obj.(*live.Info)
+	var info *live.Info
+	if r.cache != nil {
+		if obj, cacheErr := r.cache.Get(r.Live); cacheErr == nil {
+			if cached, ok := obj.(*live.Info); ok && cached != nil {
+				info = cached
+			}
+		}
+	}
+	if info == nil {
+		fetched, fetchErr := r.Live.GetInfo()
+		if fetchErr != nil || fetched == nil {
+			r.getLogger().WithError(fetchErr).Warn("failed to load room info for recording")
+			select {
+			case <-ctx.Done():
+			case <-r.stop:
+			case <-time.After(5 * time.Second):
+			}
+			return
+		}
+		info = fetched
+	}
 
 	tmpl := getDefaultFileNameTmpl()
 	// 使用层级配置的 OutputTmpl
@@ -397,7 +416,12 @@ func (r *recorder) tryRecord(ctx context.Context) {
 
 	buf := new(bytes.Buffer)
 	if err = tmpl.Execute(buf, info); err != nil {
-		panic(fmt.Sprintf("failed to render filename, err: %v", err))
+		r.getLogger().WithError(err).Warn("failed to render filename template, falling back to default template")
+		buf.Reset()
+		if fallbackErr := getDefaultFileNameTmpl().Execute(buf, info); fallbackErr != nil {
+			r.getLogger().WithError(fallbackErr).Error("failed to render default filename template")
+			return
+		}
 	}
 	// 使用层级配置的 OutPutPath
 	fileName := filepath.Join(resolvedConfig.OutPutPath, buf.String())
@@ -421,11 +445,11 @@ func (r *recorder) tryRecord(ctx context.Context) {
 		// WebRTC 录制为 Matroska（H264 + Opus）
 		fileName = strings.TrimSuffix(fileName, filepath.Ext(fileName)) + ".mkv"
 	} else if strings.Contains(url.Path, "m3u8") {
-		fileName = fileName[:len(fileName)-4] + ".ts"
+		fileName = strings.TrimSuffix(fileName, filepath.Ext(fileName)) + ".ts"
 	}
 
 	if info.AudioOnly && streamInfo.Format != "webrtc" {
-		fileName = fileName[:strings.LastIndex(fileName, ".")] + ".aac"
+		fileName = strings.TrimSuffix(fileName, filepath.Ext(fileName)) + ".aac"
 	}
 
 	if err = mkdir(outputPath); err != nil {
@@ -781,7 +805,7 @@ type danmakuRecorderFactory func(roomID, cookies, outputFile string, cfg configs
 
 // startDanmakuRecorder 弹幕录制通用启动流程：解析房间ID、创建录制器、启动、替换旧录制器。
 func (r *recorder) startDanmakuRecorder(ctx context.Context, fileName, platform string, resolvedConfig configs.ResolvedConfig, factory danmakuRecorderFactory) {
-	assFile := fileName[:strings.LastIndex(fileName, ".")] + ".ass"
+	assFile := strings.TrimSuffix(fileName, filepath.Ext(fileName)) + ".ass"
 	cookies := extractCookiesString(r.Live)
 
 	var roomID string
@@ -1080,6 +1104,10 @@ func (r *recorder) IsRecording() bool {
 }
 
 func (r *recorder) Close() {
+	r.closeInternal(true)
+}
+
+func (r *recorder) closeInternal(dispatchStopEvent bool) {
 	if !atomic.CompareAndSwapUint32(&r.state, running, stopped) {
 		return
 	}
@@ -1097,14 +1125,17 @@ func (r *recorder) Close() {
 		dmRec.Stop()
 	}
 	r.getLogger().Info("Record End")
-	r.ed.DispatchEvent(events.NewEvent(RecorderStop, r.Live))
+	if dispatchStopEvent {
+		r.ed.DispatchEvent(events.NewEvent(RecorderStop, r.Live))
+	}
 }
 
 func (r *recorder) CloseForRestart() []notify.RecordingFileDetail {
 	r.recordedFilesMu.Lock()
 	r.suppressSummary = true
 	r.recordedFilesMu.Unlock()
-	r.Close()
+	// 分段重启时新 recorder 已先启动并派发 RecorderStart，旧实例不再派发 RecorderStop 以免覆写 livestate
+	r.closeInternal(false)
 	<-r.done // 等待 run() 完全退出，确保最后一个文件已累积
 	r.recordedFilesMu.Lock()
 	defer r.recordedFilesMu.Unlock()

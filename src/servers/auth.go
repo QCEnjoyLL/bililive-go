@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -20,12 +21,15 @@ import (
 )
 
 const (
-	webAuthCookieName = "bililive_go_session"
-	webAuthSessionTTL = 7 * 24 * time.Hour
+	webAuthCookieName         = "bililive_go_session"
+	webAuthSessionTTL         = 7 * 24 * time.Hour
+	webAuthLoginRateWindow    = time.Minute
+	webAuthLoginMaxFailuresIP = 20
 )
 
 type webAuthSession struct {
 	username string
+	credHash [32]byte
 	expires  time.Time
 }
 
@@ -36,7 +40,70 @@ type webAuthSessionStore struct {
 
 var webAuthSessions = &webAuthSessionStore{sessions: map[string]webAuthSession{}}
 
-func (s *webAuthSessionStore) create(username string) (string, time.Time, error) {
+type webAuthLoginAttempt struct {
+	failures  int
+	windowEnd time.Time
+}
+
+type webAuthLoginLimiter struct {
+	mu       sync.Mutex
+	attempts map[string]webAuthLoginAttempt
+}
+
+var webAuthLimiter = &webAuthLoginLimiter{attempts: map[string]webAuthLoginAttempt{}}
+
+func (l *webAuthLoginLimiter) allow(ip string) bool {
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if item, ok := l.attempts[ip]; ok {
+		if now.After(item.windowEnd) {
+			delete(l.attempts, ip)
+			return true
+		}
+		return item.failures < webAuthLoginMaxFailuresIP
+	}
+	return true
+}
+
+func (l *webAuthLoginLimiter) recordFailure(ip string) {
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.attempts) > 1024 {
+		for k, v := range l.attempts {
+			if now.After(v.windowEnd) {
+				delete(l.attempts, k)
+			}
+		}
+	}
+	item := l.attempts[ip]
+	if now.After(item.windowEnd) {
+		item = webAuthLoginAttempt{windowEnd: now.Add(webAuthLoginRateWindow)}
+	}
+	item.failures++
+	l.attempts[ip] = item
+}
+
+func (l *webAuthLoginLimiter) reset(ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.attempts, ip)
+}
+
+func clientIPFromRequest(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func webAuthCredentialHash(auth configs.RPCAuth) [32]byte {
+	return sha256.Sum256([]byte(auth.Username + "\x00" + auth.Password))
+}
+
+func (s *webAuthSessionStore) create(username string, credHash [32]byte) (string, time.Time, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", time.Time{}, err
@@ -47,11 +114,11 @@ func (s *webAuthSessionStore) create(username string) (string, time.Time, error)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cleanupLocked(time.Now())
-	s.sessions[token] = webAuthSession{username: username, expires: expires}
+	s.sessions[token] = webAuthSession{username: username, credHash: credHash, expires: expires}
 	return token, expires, nil
 }
 
-func (s *webAuthSessionStore) valid(token string) bool {
+func (s *webAuthSessionStore) valid(token string, expectedCredHash [32]byte) bool {
 	if token == "" {
 		return false
 	}
@@ -62,7 +129,7 @@ func (s *webAuthSessionStore) valid(token string) bool {
 	if !ok {
 		return false
 	}
-	if now.After(session.expires) {
+	if now.After(session.expires) || subtle.ConstantTimeCompare(session.credHash[:], expectedCredHash[:]) != 1 {
 		delete(s.sessions, token)
 		return false
 	}
@@ -137,7 +204,7 @@ func isWebAuthPublicPath(path string) bool {
 }
 
 func hasValidWebAuth(r *http.Request, auth configs.RPCAuth) bool {
-	if cookie, err := r.Cookie(webAuthCookieName); err == nil && webAuthSessions.valid(cookie.Value) {
+	if cookie, err := r.Cookie(webAuthCookieName); err == nil && webAuthSessions.valid(cookie.Value, webAuthCredentialHash(auth)) {
 		return true
 	}
 	user, pass, ok := r.BasicAuth()
@@ -214,15 +281,26 @@ func loginWebUI(w http.ResponseWriter, r *http.Request) {
 		req.Next = r.FormValue("next")
 	}
 
+	clientIP := clientIPFromRequest(r)
+	if !webAuthLimiter.allow(clientIP) {
+		writeAuthJSON(w, http.StatusTooManyRequests, commonResp{
+			ErrNo:  http.StatusTooManyRequests,
+			ErrMsg: "登录尝试过于频繁，请稍后再试",
+		})
+		return
+	}
+
 	if !validWebAuthCredentials(auth, req.Username, req.Password) {
+		webAuthLimiter.recordFailure(clientIP)
 		writeAuthJSON(w, http.StatusUnauthorized, commonResp{
 			ErrNo:  http.StatusUnauthorized,
 			ErrMsg: "用户名或密码不正确",
 		})
 		return
 	}
+	webAuthLimiter.reset(clientIP)
 
-	token, expires, err := webAuthSessions.create(strings.TrimSpace(req.Username))
+	token, expires, err := webAuthSessions.create(strings.TrimSpace(req.Username), webAuthCredentialHash(auth))
 	if err != nil {
 		writeAuthJSON(w, http.StatusInternalServerError, commonResp{
 			ErrNo:  http.StatusInternalServerError,

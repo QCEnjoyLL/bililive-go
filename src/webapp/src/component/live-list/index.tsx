@@ -712,12 +712,11 @@ class LiveList extends React.Component<Props, IState> {
         window.addEventListener('localSettingsChanged', this.handleLocalSettingsChange as EventListener);
 
         this.requestData("livelist"); // Call with a specific targetKey
-        this.fetchGlobalConfig().then(() => {
-            // 根据用户设置决定是否启用列表级别SSE
-            if (this.state.enableListSSE) {
-                this.setupListSSE();
-            }
-        });
+        // 同步注册列表级 SSE（不依赖 globalConfig），避免快速切页后在异步回调中泄漏订阅
+        if (this.state.enableListSSE) {
+            this.setupListSSE();
+        }
+        this.fetchGlobalConfig();
 
         // 设置列表运行状态轮询定时器；SSE 作为即时刷新，轮询作为可靠兜底。
         this.restartListAutoRefreshTimer();
@@ -808,7 +807,7 @@ class LiveList extends React.Component<Props, IState> {
         this.setState(prevState => {
             const currentDetail = prevState.expandedDetails[roomId];
             if (!currentDetail) {
-                return prevState;
+                return null;
             }
 
             // 检查是否是调度器刷新完成事件
@@ -1220,10 +1219,11 @@ class LiveList extends React.Component<Props, IState> {
                 break;
 
             case 'live_update':
-                // 刷新房间详情
-                this.loadRoomDetail(roomId);
-                // 同时刷新列表数据
-                this.requestListData();
+                // 若列表级 SSE 已订阅全局 live_update，由其统一刷新，避免展开时双倍拉取
+                if (!this.state.listSSESubscription) {
+                    this.loadRoomDetail(roomId);
+                    this.requestListData();
+                }
                 break;
 
             case 'conn_stats':
@@ -1231,10 +1231,9 @@ class LiveList extends React.Component<Props, IState> {
                 this.setState(prevState => {
                     const currentDetail = prevState.expandedDetails[roomId];
                     if (!currentDetail) {
-                        return prevState;
+                        return null;
                     }
                     return {
-                        ...prevState,
                         expandedDetails: {
                             ...prevState.expandedDetails,
                             [roomId]: {
@@ -1246,27 +1245,35 @@ class LiveList extends React.Component<Props, IState> {
                 });
                 break;
 
-            case 'recorder_status':
+            case 'recorder_status': {
+                const prevStatus = this.state.expandedDetails[roomId]?.recorder_status;
+                const nextStatus = message.data;
+                const recordingFlagChanged =
+                    Boolean(prevStatus?.is_recording ?? prevStatus?.recording) !== Boolean(nextStatus?.is_recording ?? nextStatus?.recording) ||
+                    Boolean(prevStatus?.recording_preparing) !== Boolean(nextStatus?.recording_preparing);
+
                 // 更新录制器状态（包含下载速度）
                 this.setState(prevState => {
                     const currentDetail = prevState.expandedDetails[roomId];
                     if (!currentDetail) {
-                        return prevState;
+                        return null;
                     }
                     return {
-                        ...prevState,
                         expandedDetails: {
                             ...prevState.expandedDetails,
                             [roomId]: {
                                 ...currentDetail,
-                                recorder_status: message.data
+                                recorder_status: nextStatus
                             }
                         }
                     };
                 });
-                // 表格运行状态依赖 recording/recording_preparing，录制器状态变化时同步刷新列表标签。
-                this.requestListData();
+                // 仅在录制状态位发生变化时刷新全量列表，避免高频网速推送造成请求风暴
+                if (recordingFlagChanged) {
+                    this.requestListData();
+                }
                 break;
+            }
 
             case 'danmaku':
                 // 只在"实时弹幕"Tab 激活时累积消息
@@ -1391,6 +1398,9 @@ class LiveList extends React.Component<Props, IState> {
 
     // 更新所有展开房间的倒计时
     updateCountdowns = () => {
+        if (this.state.expandedRowKeys.length === 0) {
+            return;
+        }
         this.setState(prevState => {
             const newCountdowns = { ...prevState.countdownTimers };
             const newRefreshStatus = { ...prevState.refreshStatus };
@@ -1423,11 +1433,11 @@ class LiveList extends React.Component<Props, IState> {
                 }
             });
 
+            // 返回 null 跳过无变更重渲染，避免每秒全量重绘表格
             return hasChanges ? {
-                ...prevState,
                 countdownTimers: newCountdowns,
                 refreshStatus: newRefreshStatus
-            } : prevState;
+            } : null;
         });
     }
 

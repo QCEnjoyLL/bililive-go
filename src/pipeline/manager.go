@@ -258,8 +258,10 @@ func (m *Manager) executeTask(ctx context.Context, task *PipelineTask) {
 		logrus.WithField("task_id", task.ID).Info("pipeline task completed successfully")
 	}
 
-	// 更新任务状态
-	if err := m.store.UpdateTask(m.ctx, task); err != nil {
+	// 更新任务状态（使用独立短超时 context，避免管理器优雅关闭 m.ctx 取消后落库失败丢状态）
+	saveCtx, saveCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer saveCancel()
+	if err := m.store.UpdateTask(saveCtx, task); err != nil {
 		logrus.WithError(err).Error("failed to update pipeline task status after execution")
 	}
 
@@ -289,8 +291,8 @@ func (m *Manager) EnqueueTask(task *PipelineTask) error {
 	// 广播新任务事件
 	m.broadcastTaskUpdate(task)
 
-	// 立即尝试调度
-	bilisentry.Go(func() { m.scheduleNextTasks() })
+	// 立即尝试调度（纳入 WaitGroup 管理，防止关闭后并发访问已关闭的 store）
+	m.triggerScheduleAsync()
 
 	return nil
 }
@@ -371,8 +373,8 @@ func (m *Manager) RetryTask(taskID int64) error {
 
 	m.broadcastTaskUpdate(task)
 
-	// 立即尝试调度
-	bilisentry.Go(func() { m.scheduleNextTasks() })
+	// 立即尝试调度（纳入 WaitGroup 管理，防止关闭后并发访问已关闭的 store）
+	m.triggerScheduleAsync()
 
 	return nil
 }
@@ -406,6 +408,21 @@ func (m *Manager) ClearCompletedTasks() (int, error) {
 	return m.store.DeleteTasksByStatus(m.ctx, PipelineStatusCompleted)
 }
 
+// triggerScheduleAsync 在管理器未关闭时触发一次异步调度，并纳入 WaitGroup 管理。
+func (m *Manager) triggerScheduleAsync() {
+	m.mu.RLock()
+	if m.ctx.Err() != nil {
+		m.mu.RUnlock()
+		return
+	}
+	m.wg.Add(1)
+	m.mu.RUnlock()
+	bilisentry.Go(func() {
+		defer m.wg.Done()
+		m.scheduleNextTasks()
+	})
+}
+
 // GetStats 获取队列统计信息
 func (m *Manager) GetStats() (*ManagerStats, error) {
 	stats := &ManagerStats{
@@ -416,28 +433,14 @@ func (m *Manager) GetStats() (*ManagerStats, error) {
 	stats.RunningCount = len(m.runningTasks)
 	m.mu.RUnlock()
 
-	// 获取各状态的任务数
-	for _, status := range []PipelineStatus{
-		PipelineStatusPending,
-		PipelineStatusCompleted,
-		PipelineStatusFailed,
-		PipelineStatusCancelled,
-	} {
-		tasks, err := m.store.ListTasks(m.ctx, TaskFilter{Status: &status})
-		if err != nil {
-			return nil, err
-		}
-		switch status {
-		case PipelineStatusPending:
-			stats.PendingCount = len(tasks)
-		case PipelineStatusCompleted:
-			stats.CompletedCount = len(tasks)
-		case PipelineStatusFailed:
-			stats.FailedCount = len(tasks)
-		case PipelineStatusCancelled:
-			stats.CancelledCount = len(tasks)
-		}
+	counts, err := m.store.CountTasksByStatus(m.ctx)
+	if err != nil {
+		return nil, err
 	}
+	stats.PendingCount = counts[PipelineStatusPending]
+	stats.CompletedCount = counts[PipelineStatusCompleted]
+	stats.FailedCount = counts[PipelineStatusFailed]
+	stats.CancelledCount = counts[PipelineStatusCancelled]
 
 	return stats, nil
 }

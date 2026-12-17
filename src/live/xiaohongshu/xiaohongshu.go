@@ -66,6 +66,7 @@ func (l *Live) GetInfo() (info *live.Info, err error) {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		internal.DrainAndClose(resp)
 		return nil, live.ErrRoomNotExist
 	}
 
@@ -86,6 +87,7 @@ func (l *Live) GetInfo() (info *live.Info, err error) {
 		return nil, err
 	}
 	if response.StatusCode != http.StatusOK {
+		internal.DrainAndClose(response)
 		return nil, live.ErrRoomNotExist
 	}
 	homeBody, err := response.Text()

@@ -1122,9 +1122,11 @@ func (c *Config) Verify() error {
 
 // todo remove this function
 func (c *Config) RefreshLiveRoomIndexCache() {
+	cache := make(map[string]int, len(c.LiveRooms))
 	for index, room := range c.LiveRooms {
-		c.liveRoomIndexCache[room.Url] = index
+		cache[room.Url] = index
 	}
+	c.liveRoomIndexCache = cache
 }
 
 func (c *Config) RemoveLiveRoomByUrl(url string) error {
@@ -1132,7 +1134,7 @@ func (c *Config) RemoveLiveRoomByUrl(url string) error {
 	if index, ok := c.liveRoomIndexCache[url]; ok {
 		if index >= 0 && index < len(c.LiveRooms) && c.LiveRooms[index].Url == url {
 			c.LiveRooms = append(c.LiveRooms[:index], c.LiveRooms[index+1:]...)
-			delete(c.liveRoomIndexCache, url)
+			c.RefreshLiveRoomIndexCache()
 			return nil
 		}
 	}
@@ -1140,14 +1142,16 @@ func (c *Config) RemoveLiveRoomByUrl(url string) error {
 }
 
 func (c *Config) GetLiveRoomByUrl(url string) (*LiveRoom, error) {
-	room, err := c.getLiveRoomByUrlImpl(url)
-	if err != nil {
-		c.RefreshLiveRoomIndexCache()
-		if room, err = c.getLiveRoomByUrlImpl(url); err != nil {
-			return nil, err
+	if room, err := c.getLiveRoomByUrlImpl(url); err == nil {
+		return room, nil
+	}
+	// 只读兜底扫描，避免在并发读取全局快照时无锁写入 liveRoomIndexCache
+	for index := range c.LiveRooms {
+		if c.LiveRooms[index].Url == url {
+			return &c.LiveRooms[index], nil
 		}
 	}
-	return room, nil
+	return nil, errors.New("room " + url + " doesn't exist.")
 }
 
 func (c Config) getLiveRoomByUrlImpl(url string) (*LiveRoom, error) {
@@ -1161,6 +1165,9 @@ func (c Config) getLiveRoomByUrlImpl(url string) (*LiveRoom, error) {
 
 func NewConfigWithBytes(b []byte) (*Config, error) {
 	config := defaultConfig
+	// 重新分配引用类型 map，避免与包级 defaultConfig 或线上快照共享底层 map
+	config.liveRoomIndexCache = map[string]int{}
+	config.PlatformConfigs = map[string]PlatformConfig{}
 	if err := yaml.Unmarshal(b, &config); err != nil {
 		return nil, err
 	}
@@ -1229,7 +1236,37 @@ func (c *Config) Marshal() error {
 		return err
 	}
 
-	return os.WriteFile(c.File, buf.Bytes(), 0644)
+	// 优先同目录临时文件原子替换，避免进程中断或磁盘满截断配置；
+	// 若遇到 Docker 单文件 bind-mount 等不支持 rename 覆盖的场景，则回退直接写入。
+	data := buf.Bytes()
+	tmpFile, err := os.CreateTemp(filepath.Dir(c.File), ".config-*.yml.tmp")
+	if err != nil {
+		return os.WriteFile(c.File, data, 0644)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	_ = os.Chmod(tmpPath, 0644)
+	if err := os.Rename(tmpPath, c.File); err != nil {
+		return os.WriteFile(c.File, data, 0644)
+	}
+	cleanupTmp = false
+	return nil
 }
 
 func (c Config) GetFilePath() (string, error) {

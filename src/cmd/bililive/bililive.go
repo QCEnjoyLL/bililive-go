@@ -285,6 +285,16 @@ func main() {
 	logger.Debugf("%+v", consts.GetAppInfo())
 	logger.Debugf("%+v", configs.GetCurrentConfig())
 
+	// 提前准备关闭信号通道，确保启动器请求关闭与信号退出走同一优雅关闭流程
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
+	triggerShutdown := func() {
+		select {
+		case c <- os.Interrupt:
+		default:
+		}
+	}
+
 	// 初始化更新管理器并尝试连接到启动器（如果由启动器启动）
 	var updateManager *update.Manager
 	if os.Getenv("BILILIVE_LAUNCHER") != "" {
@@ -321,8 +331,9 @@ func main() {
 				logger.Infof("收到启动器关闭请求，优雅期 %d 秒", gracePeriod)
 				// 发送关闭确认
 				updateManager.AckShutdown()
-				// 触发主程序关闭
+				// 触发主程序完整优雅关闭
 				rootCancel()
+				triggerShutdown()
 			})
 		}
 	}
@@ -432,6 +443,11 @@ func main() {
 	lm := listeners.NewManager(ctx)
 	rm := recorders.NewManager(ctx)
 
+	// 无论是否开启 WebUI，均注册直播间状态持久化事件监听器
+	if liveStateManager != nil {
+		livestate.RegisterEventListeners(ed, liveStateManager, inst.Cache)
+	}
+
 	// 尽早启动 HTTP 服务器，让用户可以快速访问 Web 界面
 	// 即使 live rooms 还在初始化，用户也能看到页面
 	if cfg := configs.GetCurrentConfig(); cfg != nil && cfg.RPC.Enable {
@@ -440,10 +456,6 @@ func main() {
 		}
 		// 注册 SSE 事件监听器
 		servers.RegisterSSEEventListeners(inst)
-		// 注册直播间状态持久化事件监听器
-		if liveStateManager != nil {
-			livestate.RegisterEventListeners(ed, liveStateManager, inst.Cache)
-		}
 		// 设置日志回调，将日志推送到 SSE
 		livelogger.SetLogCallback(func(roomID string, logLine string) {
 			servers.GetSSEHub().BroadcastLog(types.LiveID(roomID), logLine)
@@ -714,15 +726,10 @@ func main() {
 	logger.Infof("Created %d live rooms (%d listening, %d not listening)",
 		inst.Lives.Len(), len(listeningRooms), len(nonListeningRooms))
 
-	c := make(chan os.Signal, 1)
-	// 使用 os.Interrupt 更跨平台，在 Windows 上 SIGHUP 可能不被支持
-	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 	msgChan := c
 
 	// 注册关闭回调，供更新系统在热重启时触发优雅关闭
-	servers.SetShutdownFunc(func() {
-		c <- os.Interrupt
-	})
+	servers.SetShutdownFunc(triggerShutdown)
 	bilisentryPkg.Go(func() {
 		<-msgChan
 		logger.Info("Received shutdown signal, closing...")
@@ -756,6 +763,10 @@ func main() {
 		}
 		// 停止自动更新器
 		servers.StopAutoUpdater()
+		// 非版本热切换场景下顺带清理托管子进程，避免残留孤儿进程
+		if !servers.PendingLauncherTransition() {
+			tools.Cleanup()
+		}
 		logger.Info("Shutdown complete")
 	})
 

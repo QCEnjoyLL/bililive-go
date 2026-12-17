@@ -69,9 +69,18 @@ func (r *DouyinDanmakuRecorder) Start(ctx context.Context) error {
 
 // Stop 停止弹幕录制
 func (r *DouyinDanmakuRecorder) Stop() {
-	w := r.stopBase()
+	r.mu.Lock()
+	if !r.running {
+		r.mu.Unlock()
+		return
+	}
+	r.running = false
+	w := r.assWriter
+	r.assWriter = nil
 	c := r.client
 	r.client = nil
+	r.mu.Unlock()
+
 	if c != nil {
 		c.Stop()
 	}
