@@ -60,7 +60,9 @@ func parseInfo(ctx context.Context, l live.Live) *live.Info {
 			Initializing: true,
 		}
 	} else {
-		info = obj.(*live.Info)
+		// 运行状态和展示用的占位名称只属于本次响应，不回写共享缓存。
+		snapshot := *obj.(*live.Info)
+		info = &snapshot
 	}
 
 	info.Listening = inst.ListenerManager.(listeners.Manager).HasListener(ctx, l.GetLiveId())
@@ -68,8 +70,7 @@ func parseInfo(ctx context.Context, l live.Live) *live.Info {
 	// HasRecorder=true 但输出文件没有数据时，说明在重试（获取流 URL、连接失败等）
 	// 前端应显示"录制准备中"而非"录制中"，避免用户误以为正在正常录制
 	//
-	// 注意：info 是从缓存获取的共享对象，必须先重置两个互斥字段，
-	// 否则前一次调用的残留值会导致 recording=true + recording_preparing=true 同时返回
+	// 先重置两个互斥字段，避免录制和准备状态同时返回。
 	info.Recording = false
 	info.RecordingPreparing = false
 	recorderMgr := inst.RecorderManager.(recorders.Manager)
@@ -475,6 +476,13 @@ func parseLiveAction(writer http.ResponseWriter, r *http.Request) {
 			resp.ErrNo = http.StatusInternalServerError
 			resp.ErrMsg = fmt.Sprintf("force refresh failed: %s", err.Error())
 			writeJsonWithStatusCode(writer, http.StatusInternalServerError, resp)
+			return
+		}
+		if info.Initializing {
+			writeJSON(writer, map[string]interface{}{
+				"success": false,
+				"message": info.LastError,
+			})
 			return
 		}
 

@@ -189,21 +189,22 @@ test.describe('添加直播间对话框测试', () => {
 });
 
 test.describe('直播间列表分页测试', () => {
-  test('默认每页 10 条并可切换为每页 20 条', async ({ page }) => {
-    const rooms = Array.from({ length: 15 }, (_, index) => ({
-      id: `pagination-room-${index + 1}`,
-      host_name: `anchor-${index + 1}`,
-      room_name: `room-${index + 1}`,
-      live_url: `https://example.com/${index + 1}`,
-      platform_cn_name: '测试平台',
-      listening: false,
-      recording: false,
-      recording_preparing: false,
-      initializing: false,
-      notify_only: false,
-      status: false,
-    }));
+  const createRooms = (length: number) => Array.from({ length }, (_, index) => ({
+    id: `pagination-room-${index + 1}`,
+    host_name: `anchor-${index + 1}`,
+    room_name: `room-${index + 1}`,
+    live_url: `https://example.com/${index + 1}`,
+    platform_cn_name: '测试平台',
+    listening: false,
+    recording: false,
+    recording_preparing: false,
+    initializing: false,
+    notify_only: false,
+    status: false,
+  }));
 
+  test('默认每页 10 条并可切换为每页 20 条', async ({ page }) => {
+    const rooms = createRooms(15);
     await page.route('**/api/lives', async (route) => {
       if (route.request().method() === 'GET') {
         await route.fulfill({
@@ -227,6 +228,61 @@ test.describe('直播间列表分页测试', () => {
     await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: /^20/ }).click();
 
     await expect(rows).toHaveCount(15);
+  });
+
+  test('按已保存的排序跨页展开目标房间', async ({ page }) => {
+    const rooms = createRooms(24);
+    rooms[0].host_name = 'zzz';
+    await page.addInitScript(() => {
+      localStorage.setItem('liveListSortedInfo', JSON.stringify({ columnKey: 'name', order: 'ascend' }));
+    });
+    await page.route('**/api/lives', route => route.fulfill({ json: rooms }));
+    await page.route('**/api/lives/pagination-room-1', route => route.fulfill({ json: rooms[0] }));
+    await page.route('**/api/lives/pagination-room-1/logs*', route => route.fulfill({ json: { lines: [] } }));
+    await page.goto('/#/?room=pagination-room-1');
+    await expect(page.locator('.ant-pagination-item-active')).toHaveText('3');
+    const row = page.locator('#row-live-pagination-room-1');
+    await expect(row).toBeInViewport();
+    await expect(row.locator('.ant-table-row-expand-icon')).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  test.describe('手机触屏', () => {
+    test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true });
+
+    test('工具栏对齐，运行状态互斥，翻页和返回顶部可分别点击', async ({ page }) => {
+      const rooms = createRooms(34);
+      Object.assign(rooms[0], { initializing: true, host_name: '初始化中...' });
+      Object.assign(rooms[1], { initializing: true, listening: true });
+      Object.assign(rooms[2], { initializing: true, recording: true });
+      Object.assign(rooms[3], { notify_only: true, status: true, host_name: 'very-long-host-name-123456789' });
+      await page.route('**/api/lives', route => route.fulfill({ json: rooms }));
+      await page.goto('/');
+      const table = page.locator('.live-list-table');
+      const statuses = table.locator('.live-status');
+      await expect(statuses.nth(0)).toHaveText('已停止');
+      await expect(statuses.nth(1)).toHaveText('同步中');
+      await expect(statuses.nth(2)).toHaveText('录制中');
+      await expect(table).not.toContainText('初始化');
+      await expect(table.getByText('开始录制')).toBeVisible();
+      const buttons = page.locator('.live-toolbar-actions > button');
+      await expect(buttons).toHaveCount(4);
+      const tops = await buttons.evaluateAll(items => items.map(el => el.getBoundingClientRect().top));
+      expect(new Set(tops).size).toBe(1);
+      expect(await table.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      const next = table.locator('.ant-pagination-next');
+      await next.scrollIntoViewIfNeeded();
+      await next.tap();
+      await expect(table.locator('.ant-pagination-item-active')).toHaveText('2');
+      await table.locator('.ant-pagination-prev').tap();
+      await expect(table.locator('.ant-pagination-item-active')).toHaveText('1');
+      await table.locator('.ant-pagination-options .ant-select').tap();
+      await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: /^20/ }).tap();
+      await expect(table.locator('.ant-table-row')).toHaveCount(20);
+      const backTop = page.getByRole('button', { name: '回到顶部' });
+      await backTop.scrollIntoViewIfNeeded();
+      await backTop.tap();
+      await expect(page.locator('.live-toolbar')).toBeInViewport();
+    });
   });
 });
 

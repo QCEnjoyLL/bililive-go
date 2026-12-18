@@ -344,8 +344,10 @@ func (w *WrappedLive) GetInfo() (*Info, error) {
 		return nil, err
 	}
 	if w.cache != nil {
-		// 成功获取信息，清除之前的错误
-		i.LastError = ""
+		// 初始化占位信息可能携带首次请求失败的提示，拿到真实资料后再清除。
+		if !i.Initializing && i.LastError != "" {
+			i.LastError = ""
+		}
 		w.cache.Set(w, i)
 	}
 

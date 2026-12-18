@@ -311,7 +311,9 @@ interface IState {
     list: ItemData[],
     cookieList: CookieItemData[],
     addRoomDialogVisible: boolean,
-    window: any,
+    mobile: boolean,
+    currentPage: number,
+    pageSize: number,
     expandedRowKeys: string[],  // 展开的行
     expandedDetails: { [key: string]: any }, // 直播间详细信息缓存
     expandedLogs: { [key: string]: string[] }, // 直播间日志缓存
@@ -370,6 +372,8 @@ class LiveList extends React.Component<Props, IState> {
     private listRequestInFlight = false;
     private pendingListRefresh = false;
     private pendingListRefreshShowLoading = false;
+    private mobileQuery = window.matchMedia('(max-width: 768px)');
+    private handleViewportChange = () => this.setState({ mobile: this.mobileQuery.matches });
 
     //倒计时定时器
     countdownTimer!: NodeJS.Timeout;
@@ -379,11 +383,11 @@ class LiveList extends React.Component<Props, IState> {
         key: 'tags',
         dataIndex: 'tags',
         render: (tags: string[]) => (
-            <span>
+            <span className="live-status">
                 {tags.map(tag => {
                     let color = 'green';
                     if (tag === '已停止') {
-                        color = 'grey';
+                        color = 'default';
                     }
                     if (tag === '监控中') {
                         color = 'green';
@@ -394,7 +398,7 @@ class LiveList extends React.Component<Props, IState> {
                     if (tag === '录制准备中') {
                         color = 'volcano';
                     }
-                    if (tag === '初始化') {
+                    if (tag === '同步中') {
                         color = 'orange';
                     }
                     if (tag === '仅提醒') {
@@ -426,7 +430,7 @@ class LiveList extends React.Component<Props, IState> {
         key: 'action',
         dataIndex: 'listening',
         render: (listening: boolean, data: ItemData) => (
-            <span onClick={(e) => e.stopPropagation()}>
+            <span className="live-actions" onClick={(e) => e.stopPropagation()}>
                 <PopDialog
                     title={listening ? "确定停止监控？" : "确定开启监控？"}
                     onConfirm={(e) => {
@@ -470,7 +474,7 @@ class LiveList extends React.Component<Props, IState> {
                                         alert(`开始录制失败:\n${err}`);
                                     });
                             }}>
-                            <Button type="primary" size="small" danger>开始录制</Button>
+                            <Button className="live-manual-record" type="primary" size="small" danger>开始录制</Button>
                         </PopDialog>
                     </>
                 )}
@@ -490,7 +494,7 @@ class LiveList extends React.Component<Props, IState> {
                                         alert(`停止录制失败:\n${err}`);
                                     });
                             }}>
-                            <Button type="default" size="small">停止录制</Button>
+                            <Button className="live-manual-record" type="default" size="small">停止录制</Button>
                         </PopDialog>
                     </>
                 )}
@@ -568,6 +572,7 @@ class LiveList extends React.Component<Props, IState> {
     smallColumns: ColumnsType<ItemData> = [
         {
             title: '主播名称',
+            className: 'live-host',
             dataIndex: 'name',
             key: 'name',
             render: (name: string, data: ItemData) => (
@@ -581,8 +586,8 @@ class LiveList extends React.Component<Props, IState> {
                 </span>
             )
         },
-        this.runStatus,
-        this.runAction
+        { ...this.runStatus, title: '状态', align: 'center', width: 88 },
+        { ...this.runAction, align: 'center', width: 'clamp(120px, 35vw, 168px)' }
     ];
     cookieColumns: ColumnsType<CookieItemData> = [
         {
@@ -630,7 +635,9 @@ class LiveList extends React.Component<Props, IState> {
             list: [],
             cookieList: [],
             addRoomDialogVisible: false,
-            window: window,
+            mobile: this.mobileQuery.matches,
+            currentPage: 1,
+            pageSize: 10,
             expandedRowKeys: [],
             expandedDetails: {},
             expandedLogs: {},
@@ -701,6 +708,7 @@ class LiveList extends React.Component<Props, IState> {
     };
 
     componentDidMount() {
+        this.mobileQuery.addEventListener('change', this.handleViewportChange);
         // 解析 URL 参数以支持深度链接
         const hash = window.location.hash;
         if (hash.includes('?')) {
@@ -901,6 +909,7 @@ class LiveList extends React.Component<Props, IState> {
     }
 
     componentWillUnmount() {
+        this.mobileQuery.removeEventListener('change', this.handleViewportChange);
         //clear refresh timer
         clearInterval(this.timer);
         clearInterval(this.countdownTimer);
@@ -993,23 +1002,16 @@ class LiveList extends React.Component<Props, IState> {
                     return [];
                 }
                 return rsp.map((item: any, index: number) => {
-                    //判断标签状态
-                    let tags;
-                    if (item.listening === true) {
-                        tags = ['监控中'];
-                    } else {
-                        tags = ['已停止'];
-                    }
-
-                    if (item.recording === true) {
-                        tags = ['录制中'];
-                    } else if (item.recording_preparing === true) {
-                        tags = ['录制准备中'];
-                    }
-
-                    if (item.initializing === true) {
-                        tags.push('初始化')
-                    }
+                    // 停止监控的房间也会在后台同步资料，不能覆盖实际运行状态。
+                    const status = item.recording ? '录制中'
+                        : item.recording_preparing ? '录制准备中'
+                        : !item.listening ? '已停止'
+                        : item.initializing ? '同步中' : '监控中';
+                    const tags = [status];
+                    const waitingForHost = item.initializing && (!item.host_name || ['初始化中...', '获取失败'].includes(item.host_name));
+                    const hostName = waitingForHost
+                        ? item.live_url?.split(/[?#]/)[0].split('/').filter(Boolean).pop() || '待同步'
+                        : item.host_name;
 
                     // 仅提醒模式标签
                     if (item.notify_only === true) {
@@ -1018,7 +1020,7 @@ class LiveList extends React.Component<Props, IState> {
 
                     return {
                         key: index + 1,
-                        name: item.nick_name || item.host_name,
+                        name: item.nick_name || hostName,
                         room: {
                             roomName: item.room_name,
                             url: item.live_url,
@@ -1036,8 +1038,12 @@ class LiveList extends React.Component<Props, IState> {
             })
             .then((data: ItemData[]) => {
                 const oldListLength = this.state.list.length;
+                const roomId = this.pendingRoomId;
+                this.pendingRoomId = null;
+                const page = roomId ? this.findRoomPage(data, roomId) : null;
                 this.setState({
-                    list: data
+                    list: data,
+                    currentPage: page ?? Math.min(this.state.currentPage, Math.ceil(data.length / this.state.pageSize) || 1),
                 }, () => {
                     // 如果列表大小发生变化，重新评估SSE订阅策略
                     if (oldListLength !== data.length) {
@@ -1045,23 +1051,13 @@ class LiveList extends React.Component<Props, IState> {
                     }
 
                     // 处理深度链接自动展开
-                    if (this.pendingRoomId) {
-                        const targetRoom = data.find(item => item.roomId === this.pendingRoomId);
-                        if (targetRoom) {
-                            if (!this.state.expandedRowKeys.includes(this.pendingRoomId)) {
-                                this.toggleExpandRow(this.pendingRoomId);
-                            }
-                            // 滚动到该行
-                            setTimeout(() => {
-                                const element = document.getElementById(`row-live-${this.pendingRoomId}`);
-                                if (element) {
-                                    element.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                                    element.classList.add('highlight-row'); // 可以添加 CSS 动画
-                                }
-                            }, 500);
+                    if (roomId && page) {
+                        if (!this.state.expandedRowKeys.includes(roomId)) {
+                            this.toggleExpandRow(roomId);
                         }
-                        // 清除 pending，避免后续刷新重复操作
-                        this.pendingRoomId = null;
+                        const row = document.getElementById(`row-live-${roomId}`);
+                        row?.scrollIntoView({ block: 'center' });
+                        row?.classList.add('highlight-row');
                     }
                 });
             })
@@ -1107,13 +1103,27 @@ class LiveList extends React.Component<Props, IState> {
         }
     }
 
-    // 处理表格排序变化
+    // 深度链接首次打开时，按表格实际使用的排序定位目标房间。
+    findRoomPage(data: ItemData[], roomId: string) {
+        const { sortedInfo, mobile, pageSize } = this.state;
+        const column = (mobile ? this.smallColumns : this.columns).find(col => col.key === sortedInfo.columnKey);
+        const compare = column && 'sorter' in column && column.sorter;
+        const { order } = sortedInfo;
+        if (order && typeof compare === 'function') {
+            const direction = order === 'ascend' ? 1 : -1;
+            data = [...data].sort((a, b) => direction * compare(a, b, order));
+        }
+        const index = data.findIndex(item => item.roomId === roomId);
+        return index < 0 ? null : Math.floor(index / pageSize) + 1;
+    }
+
+    // 处理表格排序和分页变化
     handleTableChange = (pagination: any, filters: any, sorter: any) => {
         const sortedInfo = {
             columnKey: sorter.columnKey || null,
             order: sorter.order || null,
         };
-        this.setState({ sortedInfo });
+        this.setState({ sortedInfo, currentPage: pagination.current, pageSize: pagination.pageSize });
         // 保存到 localStorage
         try {
             localStorage.setItem('liveListSortedInfo', JSON.stringify(sortedInfo));
@@ -1590,6 +1600,7 @@ class LiveList extends React.Component<Props, IState> {
 
                 try {
                     const result = await api.forceRefreshLive(liveId) as { success?: boolean; message?: string };
+                    component.requestListData(true);
                     if (result.success) {
                         message.success('强制刷新成功');
                         // 重新加载详细信息（会更新倒计时和状态）
@@ -2128,8 +2139,9 @@ class LiveList extends React.Component<Props, IState> {
     }
 
     render() {
-        const { list, autoRefreshEnabled, isListRefreshing } = this.state;
-        this.columns.forEach((column: ColumnsType<ItemData>[number]) => {
+        const { list, autoRefreshEnabled, isListRefreshing, mobile, currentPage, pageSize } = this.state;
+        const columns = mobile ? this.smallColumns : this.columns;
+        columns.forEach((column: ColumnsType<ItemData>[number]) => {
             if (column.key === 'address') {
                 // 直播平台去重数组
                 const addressList = Array.from(new Set(list.map(item => item.address)));
@@ -2137,7 +2149,7 @@ class LiveList extends React.Component<Props, IState> {
                 column.onFilter = (value: string | number | boolean, record: ItemData) => record.address === value;
             }
             if (column.key === 'tags') {
-                column.filters = ['初始化', '监控中', '录制中', '录制准备中', '仅提醒', '已停止'].map(text => ({ text, value: text }));
+                column.filters = ['同步中', '监控中', '录制中', '录制准备中', '仅提醒', '已停止'].map(text => ({ text, value: text }));
                 column.onFilter = (value: string | number | boolean, record: ItemData) => record.tags.includes(value as string);
             }
         })
@@ -2145,25 +2157,17 @@ class LiveList extends React.Component<Props, IState> {
             <div>
                 <Tabs defaultActiveKey="livelist" type="card" onChange={this.requestData}>
                     <Tabs.TabPane tab="直播间列表" key="livelist">
-                        <div style={{
-                            padding: '16px 24px',
-                            backgroundColor: '#fff',
-                            borderBottom: '1px solid #e8e8e8',
-                            marginBottom: 16,
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center'
-                        }}>
-                            {/* ... content ... */}
+                        <div className="live-toolbar">
                             <div>
                                 <span className="live-list-title">直播间列表</span>
                                 <span className="live-list-subtitle">Room List</span>
                             </div>
-                            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                            <div className="live-toolbar-actions">
                                 <Tooltip title={autoRefreshEnabled ? "自动刷新已开启：约每 5 秒同步列表状态，不刷新网页" : "自动刷新已关闭：点击可重新开启定时同步"}>
                                     <Button
                                         type={autoRefreshEnabled ? "primary" : "default"}
-                                        icon={<SyncOutlined spin={autoRefreshEnabled} />}
+                                        aria-pressed={autoRefreshEnabled}
+                                        icon={!mobile && <SyncOutlined spin={autoRefreshEnabled} />}
                                         onClick={() => this.toggleListAutoRefresh(!autoRefreshEnabled)}
                                     >
                                         自动刷新
@@ -2171,7 +2175,7 @@ class LiveList extends React.Component<Props, IState> {
                                 </Tooltip>
                                 <Tooltip title="立即刷新直播间列表状态，不刷新网页">
                                     <Button
-                                        icon={<ReloadOutlined />}
+                                        icon={!mobile && <ReloadOutlined />}
                                         loading={isListRefreshing}
                                         onClick={this.handleListRefreshClick}
                                     >
@@ -2181,9 +2185,10 @@ class LiveList extends React.Component<Props, IState> {
                                 <Tooltip title={this.state.enableListSSE
                                     ? "实时更新已启用：列表变化将自动同步"
                                     : "实时更新已禁用：需手动刷新页面查看变化"}>
-                                    <Space size="small">
-                                        <CloudSyncOutlined style={{ color: this.state.enableListSSE ? '#1890ff' : '#999' }} />
+                                    <Space size="small" className="live-toolbar-sync">
+                                        {mobile ? '实时更新' : <CloudSyncOutlined style={{ color: this.state.enableListSSE ? '#1890ff' : '#999' }} />}
                                         <Switch
+                                            aria-label="实时更新"
                                             size="small"
                                             checked={this.state.enableListSSE}
                                             onChange={(checked) => {
@@ -2197,24 +2202,31 @@ class LiveList extends React.Component<Props, IState> {
                                 <Button key="1" type="primary" onClick={this.onAddRoomClick}>
                                     添加房间
                                 </Button>
-                                <AddRoomDialog key="0" ref={this.onRef} refresh={this.refresh} />
                             </div>
                         </div>
+                        <AddRoomDialog ref={this.onRef} refresh={this.refresh} />
                         <Table
                             className="item-pad live-list-table"
-                            columns={this.getColumnsWithSort((this.state.window.screen.width > 768) ? this.columns : this.smallColumns)}
+                            columns={this.getColumnsWithSort(columns)}
                             dataSource={this.state.list}
-                            size={(this.state.window.screen.width > 768) ? "large" : "middle"}
+                            size={mobile ? "middle" : "large"}
+                            tableLayout={mobile ? 'fixed' : 'auto'}
                             pagination={{
-                                defaultPageSize: 10,
+                                current: currentPage,
+                                pageSize,
+                                showLessItems: mobile,
+                                locale: { items_per_page: '条/页', prev_page: '上一页', next_page: '下一页' },
                                 pageSizeOptions: [10, 20, 50, 100],
                                 showSizeChanger: true,
                                 showTotal: total => `共 ${total} 个直播间`,
                             }}
-                            expandedRowKeys={this.state.expandedRowKeys}
-                            expandedRowRender={this.renderExpandedRow}
+                            expandable={{
+                                columnWidth: mobile ? 32 : undefined,
+                                expandedRowKeys: this.state.expandedRowKeys,
+                                expandedRowRender: this.renderExpandedRow,
+                                onExpand: (_, record) => this.toggleExpandRow(record.roomId),
+                            }}
                             rowKey={record => record.roomId}
-                            onExpand={(expanded, record) => this.toggleExpandRow(record.roomId)}
                             onRow={(record) => ({
                                 id: `row-live-${record.roomId}`,
                                 style: { transition: 'background-color 1s' },
@@ -2250,9 +2262,9 @@ class LiveList extends React.Component<Props, IState> {
                         </div>
                         <Table
                             className="item-pad"
-                            columns={(this.state.window.screen.width > 768) ? this.cookieColumns : this.cookieColumns}
+                            columns={this.cookieColumns}
                             dataSource={this.state.cookieList}
-                            size={(this.state.window.screen.width > 768) ? "large" : "middle"}
+                            size={mobile ? "middle" : "large"}
                             pagination={false}
                         />
                     </Tabs.TabPane>

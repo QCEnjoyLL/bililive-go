@@ -218,7 +218,7 @@
     font-size: 18px;
 }
 
-@media(max-device-width: 768px) {
+@media(max-width: 768px) {
     .small-header{
         padding: 0 18px !important;
     }
@@ -231,7 +231,7 @@
     .inside-content-padding {
         padding: 10px;
     }
-    .logout-button span:not(.anticon) {
+    .logout-button > span:not(.ant-btn-icon):not(.anticon) {
         display: none;
     }
     .appearance-button-text {
@@ -250,5 +250,19 @@
         width: 42px !important;
         min-width: 42px !important;
         height: 42px !important;
+    }
+
+    /* 列表下方保留独立工具行，翻页和最后一行操作都不会被悬浮控件覆盖。 */
+    .app-content:has(.live-list-table) {
+        padding-bottom: calc(12px + env(safe-area-inset-bottom));
+    }
+    .app-content:has(.live-list-table) .app-back-top {
+        position: static !important;
+        float: right;
+        margin-top: 12px;
+    }
+    .app-content:has(.live-list-table) .app-version-badge {
+        position: static;
+        margin-top: 19px;
     }
 }

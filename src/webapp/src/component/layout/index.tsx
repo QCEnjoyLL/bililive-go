@@ -352,17 +352,17 @@ class RootLayout extends React.Component<Props, State> {
                                     overflow: "auto",
                                 }}>
                                 {this.props.children}
+                                <Tooltip title="回到顶部" placement="left">
+                                    <Button
+                                        type="default"
+                                        shape="circle"
+                                        aria-label="回到顶部"
+                                        className={`app-back-top ${showBackTop ? 'is-visible' : ''}`}
+                                        icon={<VerticalAlignTopOutlined />}
+                                        onClick={this.scrollBackToTop}
+                                    />
+                                </Tooltip>
                             </Content>
-                            <Tooltip title="回到顶部" placement="left">
-                                <Button
-                                    type="default"
-                                    shape="circle"
-                                    aria-label="回到顶部"
-                                    className={`app-back-top ${showBackTop ? 'is-visible' : ''}`}
-                                    icon={<VerticalAlignTopOutlined />}
-                                    onClick={this.scrollBackToTop}
-                                />
-                            </Tooltip>
                         </Layout>
                     </Layout>
                 </Layout>

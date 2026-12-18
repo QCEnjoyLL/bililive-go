@@ -40,8 +40,6 @@ class SSEManager {
   private static instance: SSEManager;
   private eventSource: EventSource | null = null;
   private subscriptions: Map<string, Subscription> = new Map();
-  private reconnectAttempts = 0;
-  private maxReconnectAttempts = 10;
   private reconnectDelay = 1000; // 初始重连延迟 1 秒
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private isConnecting = false;
@@ -50,6 +48,11 @@ class SSEManager {
   private constructor() {
     // 根据当前页面 URL 构建 API 地址
     this.baseUrl = window.location.origin;
+    window.addEventListener('online', () => {
+      if (this.subscriptions.size && !this.eventSource) {
+        this.reconnect();
+      }
+    });
   }
 
   public static getInstance(): SSEManager {
@@ -75,7 +78,6 @@ class SSEManager {
 
       this.eventSource.onopen = () => {
         console.log('[SSE] Connected');
-        this.reconnectAttempts = 0;
         this.reconnectDelay = 1000;
         this.isConnecting = false;
       };
@@ -215,14 +217,9 @@ class SSEManager {
     if (this.reconnectTimer !== null) {
       return;
     }
-    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-      console.error('[SSE] Max reconnect attempts reached');
-      return;
-    }
-
-    this.reconnectAttempts++;
-    const delay = Math.min(this.reconnectDelay * Math.pow(2, this.reconnectAttempts - 1), 30000);
-    console.log(`[SSE] Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})`);
+    // 长时间断网后仍须恢复已有订阅，退避到 30 秒后保持低频重试。
+    const delay = this.reconnectDelay;
+    this.reconnectDelay = Math.min(delay * 2, 30000);
 
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
@@ -252,9 +249,8 @@ class SSEManager {
       callback,
     });
 
-    // 只要当前没有活动连接且没有排队中的重连，即重置退避计数并建立连接（避免耗尽重试后永久假死）
+    // 已有重连任务时复用它。
     if (!this.eventSource && !this.isConnecting && this.reconnectTimer === null) {
-      this.reconnectAttempts = 0;
       this.connect();
     }
 
@@ -274,7 +270,7 @@ class SSEManager {
     if (this.subscriptions.size === 0) {
       this.clearReconnectTimer();
       this.isConnecting = false;
-      this.reconnectAttempts = 0;
+      this.reconnectDelay = 1000;
       if (this.eventSource) {
         console.log('[SSE] No subscribers, closing connection');
         this.eventSource.close();
@@ -307,7 +303,7 @@ class SSEManager {
       this.eventSource = null;
     }
     this.isConnecting = false;
-    this.reconnectAttempts = 0;
+    this.reconnectDelay = 1000;
     if (this.subscriptions.size > 0) {
       this.connect();
     }

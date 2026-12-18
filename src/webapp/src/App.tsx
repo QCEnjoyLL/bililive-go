@@ -124,7 +124,6 @@ const App: React.FC = () => {
     >
       <UpdateBanner />
       <RuntimeReadinessBanner />
-      <AppVersionBadge />
       <RootLayout
         themeMode={themeMode}
         resolvedThemeMode={resolvedThemeMode}
@@ -142,6 +141,7 @@ const App: React.FC = () => {
           <Route path="/liveInfo" element={<LiveInfo />} />
           <Route path="/" element={<LiveList />} />
         </Routes>
+        <AppVersionBadge />
       </RootLayout>
     </ConfigProvider>
   );

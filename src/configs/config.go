@@ -1239,9 +1239,15 @@ func (c *Config) Marshal() error {
 	// 优先同目录临时文件原子替换，避免进程中断或磁盘满截断配置；
 	// 若遇到 Docker 单文件 bind-mount 等不支持 rename 覆盖的场景，则回退直接写入。
 	data := buf.Bytes()
+	mode := os.FileMode(0600)
+	if existing, err := os.Stat(c.File); err == nil {
+		mode = existing.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	tmpFile, err := os.CreateTemp(filepath.Dir(c.File), ".config-*.yml.tmp")
 	if err != nil {
-		return os.WriteFile(c.File, data, 0644)
+		return os.WriteFile(c.File, data, mode)
 	}
 	tmpPath := tmpFile.Name()
 	cleanupTmp := true
@@ -1261,9 +1267,11 @@ func (c *Config) Marshal() error {
 	if err := tmpFile.Close(); err != nil {
 		return err
 	}
-	_ = os.Chmod(tmpPath, 0644)
+	if err := os.Chmod(tmpPath, mode); err != nil {
+		return err
+	}
 	if err := os.Rename(tmpPath, c.File); err != nil {
-		return os.WriteFile(c.File, data, 0644)
+		return os.WriteFile(c.File, data, mode)
 	}
 	cleanupTmp = false
 	return nil

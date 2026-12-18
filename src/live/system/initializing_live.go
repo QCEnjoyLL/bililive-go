@@ -97,6 +97,7 @@ func (l *InitializingLive) GetInfo() (info *live.Info, err error) {
 			RoomName:     roomName,
 			Status:       false,
 			Initializing: true,
+			LastError:    "暂未获取到直播间资料，请检查房间链接或稍后刷新",
 		}, nil // 返回 nil 错误，让上层知道这是一个有效的（初始化中的）状态
 	}
 

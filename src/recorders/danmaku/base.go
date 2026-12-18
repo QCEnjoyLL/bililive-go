@@ -57,20 +57,6 @@ func (b *baseRecorder) GetStatus() map[string]interface{} {
 	return status
 }
 
-// stopBase 通用停止逻辑：标记停止、清空 writer、返回旧引用供调用方关闭。
-func (b *baseRecorder) stopBase() (*AssWriter) {
-	b.mu.Lock()
-	if !b.running {
-		b.mu.Unlock()
-		return nil
-	}
-	b.running = false
-	w := b.assWriter
-	b.assWriter = nil
-	b.mu.Unlock()
-	return w
-}
-
 // SetBroadcastCallback 设置弹幕广播回调（用于 SSE 实时推送）
 func (b *baseRecorder) SetBroadcastCallback(cb DanmakuBroadcastCallback) {
 	b.mu.Lock()

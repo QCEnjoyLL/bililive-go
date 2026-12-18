@@ -2,6 +2,8 @@ package configs
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,6 +14,28 @@ func TestNewConfig(t *testing.T) {
 	c, err := NewConfigWithFile("../../config.example.yml")
 	assert.NoError(t, err)
 	assert.Equal(t, file, c.File)
+}
+
+func TestMarshalFilePermissions(t *testing.T) {
+	cfg := defaultConfig
+	cfg.File = filepath.Join(t.TempDir(), "config.yml")
+	for _, mode := range []os.FileMode{0600, 0640, 0600} {
+		if _, err := os.Stat(cfg.File); err == nil {
+			if err := os.Chmod(cfg.File, mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := cfg.Marshal(); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(cfg.File)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" {
+			assert.Equal(t, mode, info.Mode().Perm())
+		}
+	}
 }
 
 func TestRPC_Verify(t *testing.T) {
