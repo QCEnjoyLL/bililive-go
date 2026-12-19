@@ -59,6 +59,25 @@ type Builder interface {
 	Build(*url.URL) (Live, error)
 }
 
+// 仅支持改名的平台需要在首次查询前恢复原始房间标识。
+type RoomIdentity interface {
+	ConfigureRoom(room *configs.LiveRoom, managed bool)
+	RoomModelID() string
+}
+
+// IdentityOf 穿过缓存和初始化包装层，其他平台没有改名标识。
+func IdentityOf(l Live) RoomIdentity {
+	switch room := l.(type) {
+	case RoomIdentity:
+		return room
+	case *WrappedLive:
+		return IdentityOf(room.Live)
+	case interface{ OriginalRoom() Live }:
+		return IdentityOf(room.OriginalRoom())
+	}
+	return nil
+}
+
 type InitializingLiveBuilder interface {
 	Build(Live, *url.URL) (Live, error)
 }
@@ -590,6 +609,10 @@ func New(ctx context.Context, room *configs.LiveRoom, cache gcache.Cache) (live 
 	if err != nil {
 		return
 	}
+	if identity, ok := live.(RoomIdentity); ok {
+		// 解析和新增阶段不回写配置，正式加入列表后再启用持久化。
+		identity.ConfigureRoom(room, false)
+	}
 	live.UpdateLiveOptionsbyConfig(ctx, room)
 	live = NewWrappedLive(ctx, live, cache)
 	for i := 0; i < 3; i++ {
@@ -631,6 +654,9 @@ func NewInitializing(ctx context.Context, room *configs.LiveRoom, cache gcache.C
 	originalLive, err := builder.Build(u)
 	if err != nil {
 		return nil, err
+	}
+	if identity, ok := originalLive.(RoomIdentity); ok {
+		identity.ConfigureRoom(room, true)
 	}
 	originalLive.UpdateLiveOptionsbyConfig(ctx, room)
 

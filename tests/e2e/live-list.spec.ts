@@ -188,6 +188,28 @@ test.describe('添加直播间对话框测试', () => {
   });
 });
 
+test('自动跟随主播改名默认开启且可关闭', async ({ page }) => {
+  await page.goto('/#/configInfo?tab=global');
+  const toggle = page.getByRole('switch', { name: '自动跟随主播改名' });
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+});
+
+test('改名后显示新链接且刷新页面不会重复提醒', async ({ page }) => {
+  const room = {
+    id: 'rename-example', host_name: 'xyz', room_name: 'xyz', original_path: '/abc',
+    live_url: 'https://zh.boyfriend.show/xyz', platform_cn_name: '测试平台', listening: true,
+  };
+  await page.route('**/api/lives', route => route.fulfill({ json: [room] }));
+  await page.goto('/');
+  const notice = page.getByText(/主播已改名.*abc.*xyz/);
+  await expect(notice).toBeVisible();
+  await page.reload();
+  await expect(page.locator('.live-room-link')).toHaveAttribute('href', room.live_url);
+  await expect(notice).toHaveCount(0);
+});
+
 test.describe('直播间列表分页测试', () => {
   const createRooms = (length: number) => Array.from({ length }, (_, index) => ({
     id: `pagination-room-${index + 1}`,
@@ -228,6 +250,60 @@ test.describe('直播间列表分页测试', () => {
     await page.locator('.ant-select-dropdown:visible .ant-select-item-option').filter({ hasText: /^20/ }).click();
 
     await expect(rows).toHaveCount(15);
+  });
+
+  test('桌面端名称正序、倒序和翻页保持列宽，长标题不遮挡错误提示', async ({ page }) => {
+    const rooms = createRooms(14);
+    const title = '很长的直播间名称'.repeat(20);
+    Object.assign(rooms[0], { host_name: 'zzz'.repeat(30), room_name: title, last_error: '资料未同步' });
+    await page.route('**/api/lives', route => route.fulfill({ json: rooms }));
+    await page.goto('/');
+    const table = page.locator('.live-list-table');
+    const name = table.locator('thead').getByText('主播名称', { exact: true });
+    const widths = () => table.locator('.ant-table-thead th').evaluateAll(cells =>
+      cells.map(cell => cell.getBoundingClientRect().width));
+    const first = table.locator('tr.ant-table-row').first();
+    await name.click();
+    await expect(first).toContainText('anchor-10');
+    const initial = await widths();
+    expect(initial).toHaveLength(6);
+    expect(initial[5]).toBeGreaterThanOrEqual(300);
+    const content = table.locator('.ant-table-content');
+    expect(await content.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await name.click();
+    await expect(first).toContainText(rooms[0].host_name);
+    expect(await widths()).toEqual(initial);
+    await expect(first.locator('.live-room-link')).toHaveAttribute('title', title);
+    await expect(first.locator('.live-room-title .anticon')).toBeVisible();
+    await table.locator('.ant-pagination-next').click();
+    await expect(table.locator('.ant-pagination-item-active')).toHaveText('2');
+    expect(await widths()).toEqual(initial);
+  });
+
+  test('状态排序区分全部运行状态，切换排序从第一页开始且刷新后保留', async ({ page }) => {
+    const rooms = createRooms(12);
+    Object.assign(rooms[1], { listening: true, notify_only: true });
+    Object.assign(rooms[3], { listening: true, initializing: true });
+    Object.assign(rooms[5], { listening: true, recording: true });
+    Object.assign(rooms[7], { listening: true, recording_preparing: true });
+    Object.assign(rooms[9], { listening: true });
+    await page.route('**/api/lives', route => route.fulfill({ json: rooms }));
+    await page.goto('/');
+    const table = page.locator('.live-list-table');
+    const status = table.locator('thead').getByText('运行状态', { exact: true });
+    const tags = table.locator('.live-status .ant-tag:first-child');
+    await table.locator('.ant-pagination-next').click();
+    await status.click();
+    const desc = ['录制中', '录制准备中', '监控中', '监控中', '同步中', ...Array(7).fill('已停止')];
+    await expect(table.locator('.ant-pagination-item-active')).toHaveText('1');
+    await expect(tags).toHaveText(desc.slice(0, 10));
+    await status.click();
+    const asc = [...desc].reverse();
+    await expect(tags).toHaveText(asc.slice(0, 10));
+    await page.reload();
+    await expect(tags).toHaveText(asc.slice(0, 10));
+    await table.locator('.ant-pagination-next').click();
+    await expect(tags).toHaveText(asc.slice(10));
   });
 
   test('按已保存的排序跨页展开目标房间', async ({ page }) => {

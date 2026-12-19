@@ -165,6 +165,8 @@ func DecorateConfigNode(node *yaml.Node) {
 	// Feature 功能配置注释
 	featureNode := findNode(root, "feature")
 	if featureNode != nil {
+		setFieldComment(featureNode, "follow_room_renames",
+			`# 自动跟随主播改名，确认新房间后保存地址（仅支持的平台生效）`, "")
 		setFieldComment(featureNode, "downloader_type",
 			`# 下载器类型：ffmpeg（默认）、native（内置 FLV 解析器）、bililive-recorder
 # ffmpeg: 使用 FFmpeg 录制，支持所有流格式，需要安装 FFmpeg

@@ -105,12 +105,17 @@ func (lm *LiveMap) SetIfAbsent(id types.LiveID, l live.Live) bool {
 	return true
 }
 
-// ReplaceKey 原子地删除旧 key 并设置新 key。
-// 用于 InitializingLive 完成初始化后替换 LiveID 的场景。
-func (lm *LiveMap) ReplaceKey(oldID types.LiveID, newID types.LiveID, l live.Live) {
+// ReplaceKey 仅替换发起初始化的实例，避免迟到的改名回调恢复已删除房间或覆盖新房间。
+func (lm *LiveMap) ReplaceKey(oldID, newID types.LiveID, expected, l live.Live) bool {
 	lm.mu.Lock()
 	defer lm.mu.Unlock()
-	lm.initLocked()
+	if current, ok := lm.m[oldID]; !ok || current != expected {
+		return false
+	}
+	if _, exists := lm.m[newID]; exists && oldID != newID {
+		return false
+	}
 	delete(lm.m, oldID)
 	lm.m[newID] = l
+	return true
 }

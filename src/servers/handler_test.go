@@ -15,6 +15,24 @@ import (
 	"github.com/bililive-go/bililive-go/src/consts"
 )
 
+func TestFollowRoomRenameSetting(t *testing.T) {
+	cfg, err := configs.NewConfigWithBytes([]byte("feature:\n  remove_symbol_other_character: true\n"))
+	assert.NoError(t, err)
+	assert.True(t, cfg.Feature.FollowRoomRenames)
+	cfg.File = filepath.Join(t.TempDir(), "config.yml")
+	for _, enabled := range []bool{false, true} {
+		err = applyConfigUpdates(cfg, map[string]interface{}{
+			"feature": map[string]interface{}{"follow_room_renames": enabled},
+		})
+		assert.NoError(t, err)
+		assert.NoError(t, cfg.Marshal())
+		saved, err := configs.NewConfigWithFile(cfg.File)
+		assert.NoError(t, err)
+		assert.Equal(t, enabled, saved.Feature.FollowRoomRenames)
+		assert.True(t, saved.Feature.RemoveSymbolOtherCharacter)
+	}
+}
+
 func TestGetSoopLiveAuthConfigDoesNotExposeSavedPassword(t *testing.T) {
 	cfg := configs.NewConfig()
 	cfg.SoopLiveAuth.Username = "tester"

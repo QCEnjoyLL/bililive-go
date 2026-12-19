@@ -54,12 +54,16 @@ func (m *manager) registryListener(ctx context.Context, ed events.Dispatcher) {
 		wrappedLive := live.NewWrappedLive(ctx, originalLive, inst.Cache)
 
 		// 原子地替换 Lives map 中的条目（删除旧 InitializingLive，添加新 wrappedLive）
-		inst.Lives.ReplaceKey(oldLiveId, wrappedLive.GetLiveId(), wrappedLive)
+		if !inst.Lives.ReplaceKey(oldLiveId, wrappedLive.GetLiveId(), initializingLive, wrappedLive) {
+			wrappedLive.Close()
+			return
+		}
 
 		// 直接将已有的 info 存入缓存，避免再次调用 GetInfo() 触发 API 请求
 		// info.Live 需要更新为新的 wrappedLive，确保后续 JSON 序列化正确
-		info.Live = wrappedLive
-		if err := inst.Cache.Set(wrappedLive, info); err != nil {
+		snapshot := *info
+		snapshot.Live = wrappedLive
+		if err := inst.Cache.Set(wrappedLive, &snapshot); err != nil {
 			logger.WithError(err).Warn("failed to cache info for new live")
 		}
 
@@ -69,7 +73,7 @@ func (m *manager) registryListener(ctx context.Context, ed events.Dispatcher) {
 			logger.WithFields(map[string]any{
 				"room": wrappedLive.GetRawUrl(),
 			}).Error(err)
-			panic(err)
+			return
 		}
 		configs.SetLiveRoomId(wrappedLive.GetRawUrl(), wrappedLive.GetLiveId())
 		if room.IsListening {

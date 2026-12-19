@@ -54,6 +54,36 @@
     color: var(--bgo-text);
 }
 
+.live-room-title {
+    display: flex;
+    align-items: center;
+}
+
+.live-room-title .live-room-link {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.live-room-title .anticon {
+    flex-shrink: 0;
+}
+
+@media (min-width: 769px) {
+    /* 为纵向滚动条预留空间，末页不足一屏时也不改变列宽。 */
+    html:has(.live-list-table) {
+        scrollbar-gutter: stable;
+    }
+
+    .live-list-table .ant-table-content {
+        overflow-x: auto;
+    }
+
+    .live-list-table .ant-table-content > table {
+        min-width: 940px;
+    }
+}
+
 .live-list-table .highlight-row > td:first-child {
     box-shadow: inset 3px 0 var(--bgo-accent);
 }

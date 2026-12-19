@@ -120,7 +120,12 @@ func TestLiveMap_ReplaceKey(t *testing.T) {
 		t.Fatal("old key should exist")
 	}
 
-	lm.ReplaceKey("old", "new", nil)
+	if !lm.ReplaceKey("old", "new", nil, nil) {
+		t.Fatal("应能替换仍然存在的房间")
+	}
+	if lm.ReplaceKey("old", "removed", nil, nil) {
+		t.Fatal("迟到的初始化回调不应恢复已删除的房间")
+	}
 
 	if lm.Has("old") {
 		t.Error("old key should be removed after ReplaceKey")
@@ -225,7 +230,7 @@ func TestLiveMap_ConcurrentReplaceKey(t *testing.T) {
 				idx := g*iterations + i
 				oldID := types.LiveID(fmt.Sprintf("old-%d", idx))
 				newID := types.LiveID(fmt.Sprintf("new-%d", idx))
-				lm.ReplaceKey(oldID, newID, nil)
+				lm.ReplaceKey(oldID, newID, nil, nil)
 			}
 		}(g)
 	}

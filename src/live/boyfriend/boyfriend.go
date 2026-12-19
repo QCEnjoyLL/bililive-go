@@ -7,10 +7,18 @@
 package boyfriend
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/hr3lxphr6j/requests"
 	"github.com/tidwall/gjson"
@@ -44,6 +52,37 @@ func (b *builder) Build(url *url.URL) (live.Live, error) {
 
 type Live struct {
 	internal.BaseLive
+	fetchMu sync.Mutex
+	current atomic.Pointer[url.URL]
+	modelID string
+	managed bool
+}
+
+// 临时解析请求不能修改用户配置。初始化完成后沿用同一个平台对象。
+func (l *Live) ConfigureRoom(room *configs.LiveRoom, managed bool) {
+	l.fetchMu.Lock()
+	defer l.fetchMu.Unlock()
+	l.managed = managed
+	l.modelID = room.ModelID
+	if room.OriginalPath != "" && roomNamePattern.MatchString(strings.Trim(room.OriginalPath, "/")) && l.LiveId != room.LiveId {
+		l.SetLiveIdByString(domain + room.OriginalPath)
+		l.Logger.SetRoomID(string(l.LiveId))
+	}
+}
+
+func (l *Live) roomURL() *url.URL {
+	if current := l.current.Load(); current != nil {
+		return current
+	}
+	return l.Url
+}
+
+func (l *Live) GetRawUrl() string { return l.roomURL().String() }
+
+func (l *Live) RoomModelID() string {
+	l.fetchMu.Lock()
+	defer l.fetchMu.Unlock()
+	return l.modelID
 }
 
 func (l *Live) GetPlatformCNName() string {
@@ -52,7 +91,7 @@ func (l *Live) GetPlatformCNName() string {
 
 // roomID 从 URL 路径解析房间名（即主播 username），如 https://zh.boyfriend.show/MS-818 -> MS-818
 func (l *Live) roomID() string {
-	return strings.Trim(l.Url.Path, "/")
+	return strings.Trim(l.roomURL().Path, "/")
 }
 
 func (l *Live) requestHeaders() map[string]any {
@@ -69,41 +108,170 @@ func (l *Live) requestHeaders() map[string]any {
 func (l *Live) cookieKVs() map[string]string {
 	kv := make(map[string]string)
 	if l.Options != nil && l.Options.Cookies != nil {
-		for _, c := range l.Options.Cookies.Cookies(l.Url) {
+		for _, c := range l.Options.Cookies.Cookies(l.roomURL()) {
 			kv[c.Name] = c.Value
 		}
 	}
 	return kv
 }
 
-// fetchBroadcast 调用 /api/front/v1/broadcasts/{房间名}，返回 item 节点。
-// 该接口一次性给出开播状态、modelId、清晰度预设和源分辨率，匿名即可访问。
-func (l *Live) fetchBroadcast() (gjson.Result, error) {
-	roomID := l.roomID()
-	if roomID == "" {
-		return gjson.Result{}, live.ErrRoomUrlIncorrect
+var roomNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+
+// 只读取跳转地址，禁止 HTTP 客户端自动跟随跳转或向其他站点转发 Cookie。
+func (l *Live) request(ctx context.Context, address string, page bool) (*http.Response, error) {
+	headers := l.requestHeaders()
+	if page {
+		headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 	}
-	resp, err := l.RequestSession.Get(
-		fmt.Sprintf("%s/v1/broadcasts/%s", apiBase, url.PathEscape(roomID)),
-		requests.Headers(l.requestHeaders()),
-		requests.Cookies(l.cookieKVs()),
-	)
+	req, err := requests.NewRequest(http.MethodGet, address, requests.Headers(headers))
 	if err != nil {
-		return gjson.Result{}, err
+		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
-		internal.DrainAndClose(resp)
-		return gjson.Result{}, live.ErrRoomNotExist
+	if !page {
+		for k, v := range l.cookieKVs() {
+			req.AddCookie(&http.Cookie{Name: k, Value: v})
+		}
 	}
-	body, err := resp.Bytes()
+	client := *l.RequestSession.Client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return client.Do(req.WithContext(ctx))
+}
+
+func (l *Live) pageRedirect(ctx context.Context, name string) (string, error) {
+	resp, err := l.request(ctx, referer+name, true)
 	if err != nil {
-		return gjson.Result{}, err
+		return "", err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case 301, 302, 303, 307, 308:
+	default:
+		return "", live.ErrRoomNotExist
+	}
+	target, err := resp.Location()
+	if err != nil || target.Scheme != "https" || !strings.EqualFold(target.Host, domain) || target.User != nil ||
+		target.RawQuery != "" || target.Fragment != "" || target.RawPath != "" {
+		return "", live.ErrRoomNotExist
+	}
+	next := strings.TrimSuffix(strings.TrimPrefix(target.Path, "/"), "/")
+	switch strings.ToLower(next) {
+	case "", "login", "signin", "register", "signup", "logout", "home":
+		return "", live.ErrRoomNotExist
+	}
+	return next, nil
+}
+
+func (l *Live) broadcast(ctx context.Context, name string, follow bool) (gjson.Result, string, error) {
+	resp, err := l.request(ctx, apiBase+"/v1/broadcasts/"+name, false)
+	if err != nil {
+		return gjson.Result{}, "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return gjson.Result{}, "", err
+	}
+	if resp.StatusCode == http.StatusNotFound && follow {
+		description := gjson.GetBytes(body, "description").String()
+		if next, ok := strings.CutPrefix(description, "Model has new name: newName="); ok && roomNamePattern.MatchString(next) && gjson.ValidBytes(body) {
+			return gjson.Result{}, next, nil
+		}
+		next, err := l.pageRedirect(ctx, name)
+		return gjson.Result{}, next, err
+	}
+	if resp.StatusCode != http.StatusOK || !gjson.ValidBytes(body) {
+		return gjson.Result{}, "", live.ErrRoomNotExist
 	}
 	item := gjson.GetBytes(body, "item")
-	if !item.Exists() || item.Get("isDeleted").Bool() {
-		return gjson.Result{}, live.ErrRoomNotExist
+	if !item.IsObject() || item.Get("isDeleted").Bool() {
+		return gjson.Result{}, "", live.ErrRoomNotExist
 	}
-	return item, nil
+	return item, "", nil
+}
+
+// 监控和取流共用同一条解析路径，串行化同一房间的身份确认与地址切换。
+func (l *Live) fetchBroadcast() (gjson.Result, error) {
+	l.fetchMu.Lock()
+	defer l.fetchMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	cfg := configs.GetCurrentConfig()
+	follow := cfg == nil || cfg.Feature.FollowRoomRenames
+	start := l.roomID()
+	name := start
+	seen := make(map[string]bool)
+	for {
+		if !roomNamePattern.MatchString(name) || seen[strings.ToLower(name)] {
+			return gjson.Result{}, live.ErrRoomUrlIncorrect
+		}
+		seen[strings.ToLower(name)] = true
+		item, next, err := l.broadcast(ctx, name, follow && len(seen) <= 3)
+		if err != nil {
+			return gjson.Result{}, err
+		}
+		if next != "" {
+			name = next
+			continue
+		}
+		if !item.Exists() {
+			return gjson.Result{}, live.ErrRoomNotExist
+		}
+		id := item.Get("modelId").String()
+		if n, err := strconv.ParseUint(id, 10, 64); err != nil || n == 0 {
+			id = ""
+		}
+		if l.modelID != "" && id != l.modelID {
+			return gjson.Result{}, live.ErrRoomIdentityMismatch
+		}
+		if name != start && (id == "" || !strings.EqualFold(item.Get("username").String(), name)) {
+			return gjson.Result{}, errors.New("无法验证改名后的直播间")
+		}
+		if name != start || (follow && id != "" && l.modelID == "" && strings.EqualFold(name, item.Get("username").String())) {
+			if err := l.saveIdentity(name, id); err != nil {
+				return gjson.Result{}, err
+			}
+		}
+		return item, nil
+	}
+}
+
+func (l *Live) saveIdentity(name, id string) error {
+	old := l.roomURL()
+	renamed := name != l.roomID()
+	next := &url.URL{Scheme: "https", Host: domain, Path: "/" + name}
+	if l.managed {
+		_, err := configs.Update(func(c *configs.Config) error {
+			room, err := c.GetLiveRoomByUrl(old.String())
+			if err != nil || room.LiveId != "" && room.LiveId != l.LiveId ||
+				room.ModelID != "" && room.ModelID != id {
+				return live.ErrRoomIdentityMismatch
+			}
+			if renamed {
+				if !c.Feature.FollowRoomRenames {
+					return live.ErrRoomNotExist
+				}
+				if room.OriginalPath == "" {
+					room.OriginalPath = old.Path
+				}
+				room.Url = next.String()
+			}
+			room.ModelID = id
+			return c.CheckRoomConflict(room)
+		})
+		if err != nil {
+			if renamed || errors.Is(err, configs.ErrRoomConflict) || errors.Is(err, live.ErrRoomIdentityMismatch) {
+				return err
+			}
+			// 配置只读时原地址仍可监控，本次运行继续校验已取得的账号标识。
+			l.GetLogger().WithError(err).Warn("保存主播 ID 失败")
+		}
+	}
+	l.modelID = id
+	if renamed {
+		l.current.Store(next)
+		l.GetLogger().Infof("主播改名，直播间地址已更新：%s → %s", old.Path, next.Path)
+	}
+	return nil
 }
 
 func (l *Live) GetInfo() (*live.Info, error) {

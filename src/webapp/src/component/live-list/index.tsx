@@ -276,6 +276,23 @@ const LIST_STATUS_REFRESH_MIN_MS = 3 * 1000;
 const LIST_STATUS_REFRESH_MAX_MS = 5 * 1000;
 const getListStatusRefreshTime = () => Math.max(LIST_STATUS_REFRESH_MIN_MS, Math.min(getPollIntervalMs(), LIST_STATUS_REFRESH_MAX_MS));
 const LIVE_LIST_AUTO_REFRESH_KEY = 'liveListAutoRefreshEnabled';
+// 首个标签是运行状态，“仅提醒”是附加模式，不改变房间所在的状态分组。
+const STATUS_ORDER = ['已停止', '同步中', '监控中', '录制准备中', '录制中'];
+
+// 轮询和首次打开页面都能收到改名提醒，同一地址只提示一次。
+const notifyRoomRename = (id: string, originalPath: string, liveUrl: string) => {
+    const key = `liveRoomRename:${id}`;
+    try {
+        const path = new URL(liveUrl).pathname;
+        const previous = localStorage.getItem(key) || originalPath;
+        if (previous !== path) {
+            localStorage.setItem(key, path);
+            message.success(`主播已改名，房间地址已更新：${previous} → ${path}，原有设置已保留`, 6);
+        }
+    } catch {
+        // 禁用本地存储时仍正常加载列表。
+    }
+};
 
 const isLiveListAutoRefreshEnabled = () => {
     try {
@@ -413,16 +430,9 @@ class LiveList extends React.Component<Props, IState> {
                 })}
             </span>
         ),
-        sorter: (a: ItemData, b: ItemData) => {
-            // 录制中 > 录制准备中 > 其他
-            const getRecordingPriority = (tags: string[]) => {
-                if (tags.includes('录制中')) return 2;
-                if (tags.includes('录制准备中')) return 1;
-                return 0;
-            };
-            return getRecordingPriority(a.tags) - getRecordingPriority(b.tags);
-        },
-        defaultSortOrder: 'descend',
+        sorter: (a, b) => STATUS_ORDER.indexOf(a.tags[0]) - STATUS_ORDER.indexOf(b.tags[0])
+            || a.name.localeCompare(b.name) || a.roomId.localeCompare(b.roomId),
+        sortDirections: ['descend', 'ascend'],
     };
 
     runAction: ColumnsType<ItemData>[number] = {
@@ -534,6 +544,8 @@ class LiveList extends React.Component<Props, IState> {
     columns: ColumnsType<ItemData> = [
         {
             title: '主播名称',
+            width: '19%',
+            ellipsis: true,
             dataIndex: 'name',
             key: 'name',
             sorter: (a: ItemData, b: ItemData) => {
@@ -546,8 +558,8 @@ class LiveList extends React.Component<Props, IState> {
             dataIndex: 'room',
             key: 'room',
             render: (room: Room) => (
-                <span>
-                    <a className="live-room-link" href={room.url} rel="noopener noreferrer" target="_blank" onClick={(e) => e.stopPropagation()}>{room.roomName}</a>
+                <span className="live-room-title">
+                    <a className="live-room-link" title={room.roomName} href={room.url} rel="noopener noreferrer" target="_blank" onClick={(e) => e.stopPropagation()}>{room.roomName}</a>
                     {room.lastError && (
                         <Tooltip title={room.lastError}>
                             <ExclamationCircleOutlined style={{ color: '#ff4d4f', marginLeft: 6, fontSize: 14 }} />
@@ -558,6 +570,8 @@ class LiveList extends React.Component<Props, IState> {
         },
         {
             title: '直播平台',
+            width: '15%',
+            ellipsis: true,
             dataIndex: 'address',
             key: 'address',
             sorter: (a: ItemData, b: ItemData) => {
@@ -565,8 +579,8 @@ class LiveList extends React.Component<Props, IState> {
             },
             render: (address: string) => <span>{address}</span>
         },
-        this.runStatus,
-        this.runAction
+        { ...this.runStatus, width: '15%' },
+        { ...this.runAction, width: 'clamp(300px, 18vw, 392px)' }
     ];
 
     smallColumns: ColumnsType<ItemData> = [
@@ -1002,6 +1016,9 @@ class LiveList extends React.Component<Props, IState> {
                     return [];
                 }
                 return rsp.map((item: any, index: number) => {
+                    if (item.original_path) {
+                        notifyRoomRename(item.id, item.original_path, item.live_url);
+                    }
                     // 停止监控的房间也会在后台同步资料，不能覆盖实际运行状态。
                     const status = item.recording ? '录制中'
                         : item.recording_preparing ? '录制准备中'
@@ -1118,12 +1135,12 @@ class LiveList extends React.Component<Props, IState> {
     }
 
     // 处理表格排序和分页变化
-    handleTableChange = (pagination: any, filters: any, sorter: any) => {
+    handleTableChange = (pagination: any, filters: any, sorter: any, extra: { action: string }) => {
         const sortedInfo = {
             columnKey: sorter.columnKey || null,
             order: sorter.order || null,
         };
-        this.setState({ sortedInfo, currentPage: pagination.current, pageSize: pagination.pageSize });
+        this.setState({ sortedInfo, currentPage: extra.action === 'sort' ? 1 : pagination.current, pageSize: pagination.pageSize });
         // 保存到 localStorage
         try {
             localStorage.setItem('liveListSortedInfo', JSON.stringify(sortedInfo));
@@ -1135,17 +1152,9 @@ class LiveList extends React.Component<Props, IState> {
     // 获取带有动态排序状态的列配置
     getColumnsWithSort = (columns: ColumnsType<ItemData>): ColumnsType<ItemData> => {
         const { sortedInfo } = this.state;
-        return columns.map(col => {
-            // 如果列有 key 且匹配当前排序列，则设置 sortOrder
-            if (col.key && col.key === sortedInfo.columnKey) {
-                return { ...col, sortOrder: sortedInfo.order };
-            }
-            // 其他列清除排序状态（如果有 defaultSortOrder，也需要覆盖）
-            if ('sortOrder' in col || 'defaultSortOrder' in col) {
-                return { ...col, sortOrder: col.key === sortedInfo.columnKey ? sortedInfo.order : undefined };
-            }
-            return col;
-        });
+        return columns.map(col => 'sorter' in col && col.sorter
+            ? { ...col, sortOrder: col.key === sortedInfo.columnKey ? sortedInfo.order : null }
+            : col);
     };
 
     toggleExpandRow = (roomId: string) => {
@@ -2210,7 +2219,7 @@ class LiveList extends React.Component<Props, IState> {
                             columns={this.getColumnsWithSort(columns)}
                             dataSource={this.state.list}
                             size={mobile ? "middle" : "large"}
-                            tableLayout={mobile ? 'fixed' : 'auto'}
+                            tableLayout="fixed"
                             pagination={{
                                 current: currentPage,
                                 pageSize,
@@ -2221,7 +2230,7 @@ class LiveList extends React.Component<Props, IState> {
                                 showTotal: total => `共 ${total} 个直播间`,
                             }}
                             expandable={{
-                                columnWidth: mobile ? 32 : undefined,
+                                columnWidth: mobile ? 32 : 48,
                                 expandedRowKeys: this.state.expandedRowKeys,
                                 expandedRowRender: this.renderExpandedRow,
                                 onExpand: (_, record) => this.toggleExpandRow(record.roomId),

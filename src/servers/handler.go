@@ -94,6 +94,7 @@ func parseInfo(ctx context.Context, l live.Live) *live.Info {
 	if cfg := configs.GetCurrentConfig(); cfg != nil {
 		if room, err := cfg.GetLiveRoomByUrl(l.GetRawUrl()); err == nil {
 			info.NotifyOnly = room.NotifyOnly
+			info.OriginalPath = room.OriginalPath
 		}
 	}
 
@@ -707,7 +708,10 @@ func addLives(writer http.ResponseWriter, r *http.Request) {
 		return true
 	})
 	sort.Sort(info)
-	// TODO return error messages too
+	if len(info) == 0 && len(errorMessages) > 0 {
+		writeJsonWithStatusCode(writer, http.StatusBadRequest, commonResp{ErrNo: http.StatusBadRequest, ErrMsg: strings.Join(errorMessages, "; ")})
+		return
+	}
 	writeJSON(writer, info)
 }
 
@@ -722,6 +726,11 @@ func addLiveImpl(ctx context.Context, urlStr string, isListen bool) (info *live.
 	inst := instance.GetInstance(ctx)
 	needAppend := false
 	liveRoom, err := configs.GetCurrentConfig().GetLiveRoomByUrl(u.String())
+	if err == nil && liveRoom.LiveId != "" {
+		if existing, ok := inst.Lives.Get(liveRoom.LiveId); ok {
+			return parseInfo(ctx, existing), nil
+		}
+	}
 	if err != nil {
 		liveRoom = &configs.LiveRoom{
 			Url:         u.String(),
@@ -729,33 +738,63 @@ func addLiveImpl(ctx context.Context, urlStr string, isListen bool) (info *live.
 		}
 		needAppend = true
 	}
-	newLive, err := live.New(ctx, liveRoom, inst.Cache)
+	// 新房间先在副本中解析，验证完成并保存后再启动监听。
+	candidate := *liveRoom
+	newLive, err := live.New(ctx, &candidate, inst.Cache)
 	if err != nil {
 		return nil, err
 	}
-	// 记录 LiveId 到全局配置（并发安全）
-	configs.SetLiveRoomId(u.String(), newLive.GetLiveId())
 	if inst.Lives.SetIfAbsent(newLive.GetLiveId(), newLive) {
+		candidate.LiveId = newLive.GetLiveId()
+		identity := live.IdentityOf(newLive)
+		if identity != nil {
+			candidate.ModelID = identity.RoomModelID()
+			if newLive.GetRawUrl() != candidate.Url {
+				if candidate.OriginalPath == "" {
+					candidate.OriginalPath = u.Path
+				}
+				candidate.Url = newLive.GetRawUrl()
+			}
+		}
+		if needAppend {
+			_, err = configs.AppendLiveRoom(candidate)
+		} else if identity != nil {
+			_, err = configs.Update(func(c *configs.Config) error {
+				room, err := c.GetLiveRoomByUrl(u.String())
+				if err != nil {
+					return err
+				}
+				room.Url, room.LiveId = candidate.Url, candidate.LiveId
+				room.ModelID, room.OriginalPath = candidate.ModelID, candidate.OriginalPath
+				return c.CheckRoomConflict(room)
+			})
+		} else {
+			_, err = configs.SetLiveRoomId(newLive.GetRawUrl(), newLive.GetLiveId())
+		}
+		if err != nil {
+			inst.Lives.Delete(newLive.GetLiveId())
+			newLive.Close()
+			return nil, err
+		}
+		if identity != nil {
+			identity.ConfigureRoom(&candidate, true)
+		}
 		if isListen {
 			inst.ListenerManager.(listeners.Manager).AddListener(ctx, newLive)
 		}
 		info = parseInfo(ctx, newLive)
-
-		if needAppend {
-			if liveRoom == nil {
-				return nil, errors.New("liveRoom is nil, cannot append to LiveRooms")
-			}
-			// 使用统一的 Update 接口做 COW 并原子替换
-			if _, err := configs.AppendLiveRoom(*liveRoom); err != nil {
-				return nil, err
-			}
-		}
 		// 广播直播间列表变更事件
 		GetSSEHub().BroadcastListChange(newLive.GetLiveId(), "room_added", map[string]interface{}{
 			"live_id":   string(newLive.GetLiveId()),
-			"url":       urlStr,
+			"url":       newLive.GetRawUrl(),
 			"listening": isListen,
 		})
+	} else {
+		newLive.Close()
+		if existing, ok := inst.Lives.Get(newLive.GetLiveId()); ok {
+			return parseInfo(ctx, existing), nil
+		}
+		return nil, errors.New("房间已移除")
 	}
 	return info, nil
 }
@@ -814,9 +853,7 @@ func getConfig(writer http.ResponseWriter, r *http.Request) {
 }
 
 func putConfig(writer http.ResponseWriter, r *http.Request) {
-	config := configs.GetCurrentConfig()
-	config.RefreshLiveRoomIndexCache()
-	if err := config.Marshal(); err != nil {
+	if err := configs.SaveCurrent(); err != nil {
 		writeJsonWithStatusCode(writer, http.StatusBadRequest, commonResp{
 			ErrNo:  http.StatusBadRequest,
 			ErrMsg: err.Error(),
@@ -895,6 +932,8 @@ func putRawConfig(writer http.ResponseWriter, r *http.Request) {
 	for i := range newConfig.LiveRooms {
 		if rOld, ok := oldMap[newConfig.LiveRooms[i].Url]; ok {
 			newConfig.LiveRooms[i].LiveId = rOld.LiveId
+			newConfig.LiveRooms[i].OriginalPath = rOld.OriginalPath
+			newConfig.LiveRooms[i].ModelID = rOld.ModelID
 		}
 	}
 	// 先设置为当前全局配置，再驱动运行态差异变更
@@ -905,7 +944,7 @@ func putRawConfig(writer http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if err := newConfig.Marshal(); err != nil {
+	if err := configs.SaveCurrent(); err != nil {
 		applog.GetLogger().Error("failed to save config: " + err.Error())
 	}
 	writeJSON(writer, commonResp{
@@ -1683,6 +1722,9 @@ func applyConfigUpdates(c *configs.Config, updates map[string]interface{}) error
 
 	// 处理功能特性配置
 	if feature, ok := updates["feature"].(map[string]interface{}); ok {
+		if follow, ok := feature["follow_room_renames"].(bool); ok {
+			c.Feature.FollowRoomRenames = follow
+		}
 		if downloaderType, ok := feature["downloader_type"].(string); ok {
 			c.Feature.DownloaderType = configs.ParseDownloaderType(downloaderType)
 		}
@@ -2962,9 +3004,6 @@ func putLiveHostCookie(writer http.ResponseWriter, r *http.Request) {
 		return
 	}
 	applyCookiesToLives(ctx, newCfg, host)
-	if err := newCfg.Marshal(); err != nil {
-		applog.GetLogger().Error("failed to persistence config: " + err.Error())
-	}
 	writeJSON(writer, commonResp{
 		Data: "OK",
 	})

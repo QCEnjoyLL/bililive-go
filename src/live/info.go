@@ -62,7 +62,8 @@ type Info struct {
 	AudioOnly            bool
 	NotifyOnly           bool // 仅开播提醒模式
 	// 最近一次 API 请求的错误信息（用于前端显示错误提示）
-	LastError string
+	LastError    string
+	OriginalPath string
 	// 可用流列表（最近一次获取的）
 	AvailableStreams []*AvailableStreamInfo
 	// 可用流更新时间
@@ -93,6 +94,7 @@ func (i *Info) MarshalJSON() ([]byte, error) {
 		NotifyOnly                bool                   `json:"notify_only"`
 		NickName                  string                 `json:"nick_name"`
 		LastError                 string                 `json:"last_error,omitempty"`
+		OriginalPath              string                 `json:"original_path,omitempty"`
 		AvailableStreams          []*AvailableStreamInfo `json:"available_streams,omitempty"`
 		AvailableStreamsUpdatedAt int64                  `json:"available_streams_updated_at,omitempty"`
 	}{
@@ -110,6 +112,7 @@ func (i *Info) MarshalJSON() ([]byte, error) {
 		NotifyOnly:                i.NotifyOnly,
 		NickName:                  i.Live.GetOptions().NickName,
 		LastError:                 i.LastError,
+		OriginalPath:              i.OriginalPath,
 		AvailableStreams:          i.AvailableStreams,
 		AvailableStreamsUpdatedAt: i.AvailableStreamsUpdatedAt,
 	}

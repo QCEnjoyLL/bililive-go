@@ -131,6 +131,7 @@ interface EffectiveConfig {
     use_native_flv_parser?: boolean; // 已废弃，保留用于向后兼容
     remove_symbol_other_character: boolean;
     enable_flv_proxy_segment?: boolean;
+    follow_room_renames?: boolean;
     recording_engine?: string;
     recording_quality?: string;
     hls_keystream?: string;
@@ -695,6 +696,14 @@ const GlobalSettings: React.FC<{
                   </Tooltip>
                 </Select.Option>
               </Select>
+            </Form.Item>
+          </ConfigField>
+          <ConfigField
+            label="自动跟随主播改名"
+            description="仅对 BoyFriend 生效。旧地址失效时，验证新房间后自动保存新地址，保留原设置与历史记录。"
+          >
+            <Form.Item name={['feature', 'follow_room_renames']} valuePropName="checked" noStyle>
+              <Switch aria-label="自动跟随主播改名" />
             </Form.Item>
           </ConfigField>
           <ConfigField

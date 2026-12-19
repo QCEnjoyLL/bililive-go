@@ -1,9 +1,11 @@
 package system
 
 import (
+	"errors"
 	"net/url"
 	"sync"
 
+	"github.com/bililive-go/bililive-go/src/configs"
 	"github.com/bililive-go/bililive-go/src/live"
 	"github.com/bililive-go/bililive-go/src/live/internal"
 )
@@ -15,10 +17,15 @@ func init() {
 type builder struct{}
 
 func (b *builder) Build(originalLive live.Live, url *url.URL) (live.Live, error) {
-	return &InitializingLive{
+	l := &InitializingLive{
 		BaseLive:     internal.NewBaseLive(url),
 		OriginalLive: originalLive,
-	}, nil
+	}
+	if live.IdentityOf(originalLive) != nil {
+		l.LiveId = originalLive.GetLiveId()
+		l.Logger.SetRoomID(string(l.LiveId))
+	}
+	return l, nil
 }
 
 type InitializingLive struct {
@@ -36,6 +43,16 @@ type InitializingLive struct {
 	cachedHostName string
 	cachedRoomName string
 }
+
+// 初始化期间原直播间可能已完成地址迁移。
+func (l *InitializingLive) GetRawUrl() string {
+	if live.IdentityOf(l.OriginalLive) != nil {
+		return l.OriginalLive.GetRawUrl()
+	}
+	return l.BaseLive.GetRawUrl()
+}
+
+func (l *InitializingLive) OriginalRoom() live.Live { return l.OriginalLive }
 
 // SetOnFinished 设置初始化完成时的回调函数
 // 当 GetInfo() 成功获取到真实信息时会调用此回调
@@ -91,13 +108,17 @@ func (l *InitializingLive) GetInfo() (info *live.Info, err error) {
 		if cachedRoom != "" {
 			roomName = cachedRoom
 		}
+		lastError := "暂未获取到直播间资料，请检查房间链接或稍后刷新"
+		if errors.Is(err, configs.ErrRoomConflict) || errors.Is(err, live.ErrRoomIdentityMismatch) {
+			lastError = err.Error()
+		}
 		return &live.Info{
 			Live:         l,
 			HostName:     cachedHost,
 			RoomName:     roomName,
 			Status:       false,
 			Initializing: true,
-			LastError:    "暂未获取到直播间资料，请检查房间链接或稍后刷新",
+			LastError:    lastError,
 		}, nil // 返回 nil 错误，让上层知道这是一个有效的（初始化中的）状态
 	}
 

@@ -77,6 +77,9 @@ type Feature struct {
 	// 这可以避免因编码参数变化导致的花屏问题
 	EnableFlvProxySegment bool `yaml:"enable_flv_proxy_segment,omitempty" json:"enable_flv_proxy_segment,omitempty"`
 
+	// 仅全局设置生效。确认平台改名后更新地址，保留原房间的历史记录。
+	FollowRoomRenames bool `yaml:"follow_room_renames" json:"follow_room_renames"`
+
 	// RecordingEngine 仅对 WebRTC 流（如 boyfriend.show）生效，选择录制引擎：
 	//   ""/"webrtc" (默认): 进程内直转，快速稳定，丢包时可能有少量花屏
 	//   "browser": 无头浏览器解码后再录，画面干净无绿幕/花屏，但更吃 CPU、需要 Chrome/Edge
@@ -685,6 +688,13 @@ func IsDebug() bool {
 	return currentDebug.Load()
 }
 
+// SaveCurrent 与自动改名等配置更新串行，避免旧快照覆盖刚保存的地址。
+func SaveCurrent() error {
+	updateMu.Lock()
+	defer updateMu.Unlock()
+	return GetCurrentConfig().Marshal()
+}
+
 // Update 采用“复制-更新-原子替换”模式安全更新全局配置，并持久化到文件。
 // 传入的 mutator 只能对函数参数 c 进行修改，不要持有 c 的指针做异步修改。
 // 返回更新后的新配置快照。
@@ -855,9 +865,38 @@ func SetCookies(hostCookies map[string]string) (*Config, error) {
 // AppendLiveRoom 追加一个 LiveRoom。
 func AppendLiveRoom(room LiveRoom) (*Config, error) {
 	return UpdateWithRetry(func(c *Config) error {
+		if err := c.CheckRoomConflict(&room); err != nil {
+			return err
+		}
 		c.LiveRooms = append(c.LiveRooms, room)
 		return nil
 	}, 3, 10*time.Millisecond)
+}
+
+var ErrRoomConflict = errors.New("该主播已在直播间列表中，未重复添加或覆盖")
+
+// CheckRoomConflict 在同一次配置更新中检查当前地址、历史标识和主播账号，避免并发添加重复房间。
+func (c *Config) CheckRoomConflict(room *LiveRoom) error {
+	u, err := url.Parse(room.Url)
+	if err != nil || u.Host != "zh.boyfriend.show" {
+		return nil
+	}
+	for i := range c.LiveRooms {
+		other := &c.LiveRooms[i]
+		if other == room {
+			continue
+		}
+		v, err := url.Parse(other.Url)
+		if err != nil || v.Host != u.Host {
+			continue
+		}
+		if strings.EqualFold(strings.Trim(u.Path, "/"), strings.Trim(v.Path, "/")) ||
+			(room.ModelID != "" && room.ModelID == other.ModelID) ||
+			(room.LiveId != "" && room.LiveId == other.LiveId) {
+			return ErrRoomConflict
+		}
+	}
+	return nil
 }
 
 // RemoveLiveRoomByUrl 从配置中移除指定 URL 的房间
@@ -908,6 +947,10 @@ type LiveRoom struct {
 	SchemeUrl   string       `yaml:"scheme" json:"scheme,omitempty"`
 	NotifyOnly  bool         `yaml:"notify_only,omitempty" json:"notify_only,omitempty"` // 仅开播提醒，不自动录制
 
+	// 平台账号标识用于防止旧用户名被他人复用，原始路径用于重建历史记录的键。
+	ModelID      string `yaml:"model_id,omitempty" json:"-"`
+	OriginalPath string `yaml:"original_path,omitempty" json:"-"`
+
 	// 房间级可覆盖配置
 	OverridableConfig `yaml:",inline" json:",inline"` // 房间级配置覆盖
 }
@@ -957,6 +1000,7 @@ var defaultConfig = Config{
 		RotateDays:   7,
 	},
 	Feature: Feature{
+		FollowRoomRenames:          true,
 		UseNativeFlvParser:         false,
 		RemoveSymbolOtherCharacter: false,
 	},
