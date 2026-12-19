@@ -110,7 +110,7 @@ class AddRoomDialog extends React.Component<Props> {
                         <div>
                             <div>自动补全 BoyFriend 直播间链接</div>
                             <div style={{ marginTop: 4, color: 'var(--bgo-muted, #8c8c8c)', fontSize: 12 }}>
-                                输入房间号时自动添加 {BOYFRIEND_LIVE_BASE_URL}/ 前缀；完整链接不受影响。
+                                输入房间号时自动添加 {BOYFRIEND_LIVE_BASE_URL}/ 前缀。个人资料链接会自动转为直播间链接，重复添加会恢复监控。
                             </div>
                         </div>
                     </div>

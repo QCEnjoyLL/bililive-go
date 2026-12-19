@@ -715,7 +715,46 @@ func addLives(writer http.ResponseWriter, r *http.Request) {
 	writeJSON(writer, info)
 }
 
+// 重复添加复用原房间。监听器启动时会检查开播状态并按原设置触发录制。
+func resumeExistingRoom(ctx context.Context, existing live.Live, listen bool) (*live.Info, error) {
+	if !listen {
+		return parseInfo(ctx, existing), nil
+	}
+	inst := instance.GetInstance(ctx)
+	id := existing.GetLiveId()
+	room, err := configs.GetCurrentConfig().GetLiveRoomByUrl(existing.GetRawUrl())
+	if err != nil {
+		return nil, err
+	}
+	if !room.IsListening {
+		if _, err := configs.SetLiveRoomListening(existing.GetRawUrl(), true); err != nil {
+			return nil, err
+		}
+	}
+	if !inst.ListenerManager.(listeners.Manager).HasListener(ctx, id) {
+		if err := startListening(ctx, existing); err != nil && !errors.Is(err, listeners.ErrListenerExist) {
+			if !room.IsListening {
+				_, rollbackErr := configs.SetLiveRoomListening(existing.GetRawUrl(), false)
+				return nil, errors.Join(err, rollbackErr)
+			}
+			return nil, err
+		}
+		GetSSEHub().BroadcastListChange(id, "listen_start", map[string]string{"live_id": string(id)})
+	} else {
+		// 监控期间手动停录，重复添加时不会再收到开播事件。
+		info := parseInfo(ctx, existing)
+		if info.Status && !info.NotifyOnly && !info.Recording && !info.RecordingPreparing && info.LastError == "" {
+			rm := inst.RecorderManager.(recorders.Manager)
+			if err := rm.AddRecorder(ctx, existing); err != nil && !errors.Is(err, recorders.ErrRecorderExist) {
+				return nil, err
+			}
+		}
+	}
+	return parseInfo(ctx, existing), nil
+}
+
 func addLiveImpl(ctx context.Context, urlStr string, isListen bool) (info *live.Info, err error) {
+	urlStr = configs.NormalizeRoomURL(urlStr)
 	if !strings.HasPrefix(urlStr, "http://") && !strings.HasPrefix(urlStr, "https://") {
 		urlStr = "https://" + urlStr
 	}
@@ -725,10 +764,23 @@ func addLiveImpl(ctx context.Context, urlStr string, isListen bool) (info *live.
 	}
 	inst := instance.GetInstance(ctx)
 	needAppend := false
-	liveRoom, err := configs.GetCurrentConfig().GetLiveRoomByUrl(u.String())
+	cfg := configs.GetCurrentConfig()
+	liveRoom, err := cfg.GetLiveRoomByUrl(u.String())
+	if err != nil && configs.GetPlatformKeyFromUrl(u.String()) == "boyfriend" {
+		// 兼容已保存的带分享参数、末尾斜杠或大小写不同的直播间链接。
+		for i := range cfg.LiveRooms {
+			saved := &cfg.LiveRooms[i]
+			parsed, parseErr := url.Parse(saved.Url)
+			if parseErr == nil && parsed.Host == u.Host && strings.EqualFold(strings.Trim(parsed.Path, "/"), strings.Trim(u.Path, "/")) {
+				liveRoom, err = saved, nil
+				u = parsed
+				break
+			}
+		}
+	}
 	if err == nil && liveRoom.LiveId != "" {
 		if existing, ok := inst.Lives.Get(liveRoom.LiveId); ok {
-			return parseInfo(ctx, existing), nil
+			return resumeExistingRoom(ctx, existing, isListen)
 		}
 	}
 	if err != nil {
@@ -744,9 +796,27 @@ func addLiveImpl(ctx context.Context, urlStr string, isListen bool) (info *live.
 	if err != nil {
 		return nil, err
 	}
+	// 旧地址可能跳转到已添加的房间，而其内部 ID 仍与原地址绑定。
+	identity := live.IdentityOf(newLive)
+	if identity != nil {
+		modelID := identity.RoomModelID()
+		for _, room := range configs.GetCurrentConfig().LiveRooms {
+			if room.LiveId == "" || configs.GetPlatformKeyFromUrl(room.Url) != "boyfriend" {
+				continue
+			}
+			if room.Url == newLive.GetRawUrl() || (modelID != "" && room.ModelID == modelID) {
+				if existing, ok := inst.Lives.Get(room.LiveId); ok {
+					newLive.Close()
+					if modelID != "" && room.ModelID != "" && modelID != room.ModelID {
+						return nil, live.ErrRoomIdentityMismatch
+					}
+					return resumeExistingRoom(ctx, existing, isListen)
+				}
+			}
+		}
+	}
 	if inst.Lives.SetIfAbsent(newLive.GetLiveId(), newLive) {
 		candidate.LiveId = newLive.GetLiveId()
-		identity := live.IdentityOf(newLive)
 		if identity != nil {
 			candidate.ModelID = identity.RoomModelID()
 			if newLive.GetRawUrl() != candidate.Url {
@@ -792,7 +862,10 @@ func addLiveImpl(ctx context.Context, urlStr string, isListen bool) (info *live.
 	} else {
 		newLive.Close()
 		if existing, ok := inst.Lives.Get(newLive.GetLiveId()); ok {
-			return parseInfo(ctx, existing), nil
+			if identity != nil && existing.GetRawUrl() != newLive.GetRawUrl() {
+				return nil, live.ErrRoomIdentityMismatch
+			}
+			return resumeExistingRoom(ctx, existing, isListen)
 		}
 		return nil, errors.New("房间已移除")
 	}
@@ -2183,7 +2256,7 @@ func updateRoomConfigById(writer http.ResponseWriter, r *http.Request) {
 
 		// 更新直播间特有字段
 		if url, ok := updates["url"].(string); ok {
-			room.Url = url
+			room.Url = configs.NormalizeRoomURL(url)
 		}
 		if isListening, ok := updates["is_listening"].(bool); ok {
 			room.IsListening = isListening

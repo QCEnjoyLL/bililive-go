@@ -16,6 +16,40 @@ func TestNewConfig(t *testing.T) {
 	assert.Equal(t, file, c.File)
 }
 
+func TestProfileRoomURL(t *testing.T) {
+	const base = "https://zh.boyfriend.show/"
+	for _, raw := range []string{base + "Ab_c-1/profile", base + "Ab_c-1/profile/?ref=test#info", "HTTP://ZH.BOYFRIEND.SHOW/Ab_c-1/Profile"} {
+		assert.Equal(t, base+"Ab_c-1", NormalizeRoomURL(raw))
+	}
+	for _, raw := range []string{base + "profile", base + "abc/profile/videos", base + "abc", "https://zh.boyfriend.show.example.com/abc/profile", "https://live.bilibili.com/6/profile"} {
+		assert.Equal(t, raw, NormalizeRoomURL(raw))
+	}
+}
+
+func TestProfileRoomMigration(t *testing.T) {
+	const base = "https://zh.boyfriend.show/"
+	cfg, err := NewConfigWithBytes([]byte(`live_rooms:
+  - url: https://zh.boyfriend.show/abc/profile
+    nick_name: "自定义"
+    is_listening: false
+    notify_only: true
+  - https://zh.boyfriend.show/xyz/profile
+  - https://zh.boyfriend.show/xyz
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	room, err := cfg.GetLiveRoomByUrl(base + "abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assert.Equal(t, "自定义", room.NickName)
+	assert.False(t, room.IsListening)
+	assert.True(t, room.NotifyOnly)
+	assert.Equal(t, base+"xyz/profile", cfg.LiveRooms[1].Url)
+	assert.Equal(t, base+"xyz", cfg.LiveRooms[2].Url)
+}
+
 func TestMarshalFilePermissions(t *testing.T) {
 	cfg := defaultConfig
 	cfg.File = filepath.Join(t.TempDir(), "config.yml")

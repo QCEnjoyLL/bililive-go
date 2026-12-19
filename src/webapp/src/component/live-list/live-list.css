@@ -27,6 +27,8 @@
 
 .live-toolbar {
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px 20px;
     padding: 16px 24px;
     margin-bottom: 16px;
     border-bottom: 1px solid var(--bgo-border);
@@ -35,6 +37,24 @@
 .live-toolbar-actions {
     justify-content: flex-end;
     flex-wrap: wrap;
+}
+
+.live-toolbar .live-room-search {
+    flex: 1 1 230px;
+    max-width: 360px;
+    margin-right: auto;
+}
+
+.live-room-search .anticon-search {
+    color: var(--bgo-muted);
+}
+
+.live-room-search input::placeholder {
+    color: var(--bgo-muted);
+}
+
+.live-room-search input::-webkit-search-cancel-button {
+    display: none;
 }
 
 .live-list-title {
@@ -70,6 +90,10 @@
 }
 
 @media (min-width: 769px) {
+    .live-toolbar-actions {
+        margin-left: auto;
+    }
+
     /* 为纵向滚动条预留空间，末页不足一屏时也不改变列宽。 */
     html:has(.live-list-table) {
         scrollbar-gutter: stable;
@@ -82,6 +106,11 @@
     .live-list-table .ant-table-content > table {
         min-width: 940px;
     }
+}
+
+@media (min-width: 769px) and (max-width: 1370px) {
+    .live-toolbar .live-list-subtitle { display: none; }
+    .live-toolbar .live-list-title { margin-right: 0; }
 }
 
 .live-list-table .highlight-row > td:first-child {
@@ -99,6 +128,12 @@
 
     .live-list-title { font-size: 17px; }
     .live-list-subtitle { display: none; }
+    .live-toolbar .live-room-search {
+        grid-column: 1 / -1;
+        max-width: none;
+        height: 38px;
+        font-size: 16px;
+    }
     .live-toolbar-actions { display: contents; }
     .live-toolbar-sync {
         grid-area: 1 / 3 / 2 / 5;

@@ -1,8 +1,9 @@
 import React from "react";
-import { Button, Divider, Table, Tag, Tabs, Row, Col, Tooltip, message, List, Typography, Switch, Space, Popconfirm, Select, Spin } from 'antd';
-import { EditOutlined, SyncOutlined, CloudSyncOutlined, ReloadOutlined, SwapOutlined, CheckCircleOutlined, ExclamationCircleOutlined, CommentOutlined } from '@ant-design/icons';
+import { Button, Divider, Table, Tag, Tabs, Row, Col, Tooltip, message, List, Typography, Switch, Space, Popconfirm, Select, Spin, Input } from 'antd';
+import { EditOutlined, SyncOutlined, CloudSyncOutlined, ReloadOutlined, SwapOutlined, CheckCircleOutlined, ExclamationCircleOutlined, CommentOutlined, SearchOutlined } from '@ant-design/icons';
 import PopDialog from '../pop-dialog/index';
 import AddRoomDialog from '../add-room-dialog/index';
+import { normalizeRoomInput } from '../add-room-dialog/normalize-room-input';
 import LogPanel from '../log-panel/index';
 import HistoryPanel from '../history-panel/index';
 import DanmakuPanel, { DanmakuMessage } from '../danmaku-panel/index';
@@ -326,6 +327,7 @@ type RefreshStatus = 'idle' | 'waiting_interval' | 'waiting_rate_limit' | 'refre
 
 interface IState {
     list: ItemData[],
+    searchText: string,
     cookieList: CookieItemData[],
     addRoomDialogVisible: boolean,
     mobile: boolean,
@@ -351,6 +353,7 @@ interface IState {
 interface ItemData {
     key: string,
     name: string,
+    searchFields: string[],
     room: Room,
     address: string,
     tags: string[],
@@ -647,6 +650,7 @@ class LiveList extends React.Component<Props, IState> {
         }
         this.state = {
             list: [],
+            searchText: '',
             cookieList: [],
             addRoomDialogVisible: false,
             mobile: this.mobileQuery.matches,
@@ -1038,6 +1042,8 @@ class LiveList extends React.Component<Props, IState> {
                     return {
                         key: index + 1,
                         name: item.nick_name || hostName,
+                        searchFields: [item.nick_name, hostName, item.room_name, item.live_url, item.original_path, item.platform_cn_name]
+                            .filter(Boolean).map(field => field.toLowerCase()),
                         room: {
                             roomName: item.room_name,
                             url: item.live_url,
@@ -2149,6 +2155,8 @@ class LiveList extends React.Component<Props, IState> {
 
     render() {
         const { list, autoRefreshEnabled, isListRefreshing, mobile, currentPage, pageSize } = this.state;
+        const keyword = normalizeRoomInput(this.state.searchText, false).toLowerCase();
+        const matches = keyword ? list.filter(item => item.searchFields.some(field => field.includes(keyword))) : list;
         const columns = mobile ? this.smallColumns : this.columns;
         columns.forEach((column: ColumnsType<ItemData>[number]) => {
             if (column.key === 'address') {
@@ -2171,6 +2179,16 @@ class LiveList extends React.Component<Props, IState> {
                                 <span className="live-list-title">直播间列表</span>
                                 <span className="live-list-subtitle">Room List</span>
                             </div>
+                            <Input
+                                className="live-room-search"
+                                type="search"
+                                aria-label="搜索已添加的直播间"
+                                placeholder="搜索主播、房间号、标题或链接"
+                                prefix={<SearchOutlined />}
+                                allowClear
+                                value={this.state.searchText}
+                                onChange={event => this.setState({ searchText: event.target.value, currentPage: 1 })}
+                            />
                             <div className="live-toolbar-actions">
                                 <Tooltip title={autoRefreshEnabled ? "自动刷新已开启：约每 5 秒同步列表状态，不刷新网页" : "自动刷新已关闭：点击可重新开启定时同步"}>
                                     <Button
@@ -2217,7 +2235,8 @@ class LiveList extends React.Component<Props, IState> {
                         <Table
                             className="item-pad live-list-table"
                             columns={this.getColumnsWithSort(columns)}
-                            dataSource={this.state.list}
+                            dataSource={matches}
+                            locale={{ emptyText: keyword ? '未找到匹配的直播间' : '暂无直播间' }}
                             size={mobile ? "middle" : "large"}
                             tableLayout="fixed"
                             pagination={{

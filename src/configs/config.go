@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -974,13 +975,37 @@ func (l *LiveRoom) UnmarshalYAML(unmarshal func(any) error) error {
 	return nil
 }
 
+var profileURL = regexp.MustCompile(`(?i)^(?:https?://)?zh\.boyfriend\.show/([a-z0-9_-]{1,128})/profile/?(?:[?#].*)?$`)
+
+// NormalizeRoomURL 仅转换指定站点的个人资料页，其他平台及直播间链接原样保留。
+func NormalizeRoomURL(raw string) string {
+	if match := profileURL.FindStringSubmatch(strings.TrimSpace(raw)); match != nil {
+		return "https://zh.boyfriend.show/" + match[1]
+	}
+	return raw
+}
+
+// 修正旧配置时不覆盖已单独配置的直播间，保留冲突项供用户核对。
+func (c *Config) normalizeProfileRooms() {
+	for i := range c.LiveRooms {
+		room := &c.LiveRooms[i]
+		if target := NormalizeRoomURL(room.Url); target != room.Url {
+			original := room.Url
+			room.Url = target
+			if c.CheckRoomConflict(room) != nil {
+				room.Url = original
+			}
+		}
+	}
+}
+
 func NewLiveRoomsWithStrings(strings []string) []LiveRoom {
 	if len(strings) == 0 {
 		return make([]LiveRoom, 0, 4)
 	}
 	liveRooms := make([]LiveRoom, len(strings))
 	for index, url := range strings {
-		liveRooms[index].Url = url
+		liveRooms[index].Url = NormalizeRoomURL(url)
 		liveRooms[index].IsListening = true
 		liveRooms[index].Quality = 0
 	}
@@ -1221,6 +1246,7 @@ func NewConfigWithBytes(b []byte) (*Config, error) {
 		config.PlatformConfigs = map[string]PlatformConfig{}
 	}
 
+	config.normalizeProfileRooms()
 	config.RefreshLiveRoomIndexCache()
 	newConfigPostProcess(&config)
 	// 在配置加载时同步平台访问频率限制器

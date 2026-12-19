@@ -185,6 +185,12 @@ test.describe('添加直播间对话框测试', () => {
     await modal.getByRole('button', { name: /确定|OK/i }).click();
 
     await expect.poll(() => submittedURL).toBe('https://zh.boyfriend.show/12345');
+    await expect(modal).not.toBeVisible();
+    await addButton.click();
+    await autoCompleteSwitch.click();
+    await modal.locator('input').fill('https://zh.boyfriend.show/Ab_c-1/profile/?ref=test#about');
+    await modal.getByRole('button', { name: /确定|OK/i }).click();
+    await expect.poll(() => submittedURL).toBe('https://zh.boyfriend.show/Ab_c-1');
   });
 });
 
@@ -224,6 +230,31 @@ test.describe('直播间列表分页测试', () => {
     notify_only: false,
     status: false,
   }));
+
+  test('搜索全部分页，支持昵称、原名、标题、平台、房间号和链接', async ({ page }) => {
+    const rooms = createRooms(24);
+    Object.assign(rooms[23], {
+      nick_name: '小橙', host_name: 'ExampleHost', room_name: '夜间音乐',
+      platform_cn_name: '特别平台', live_url: 'https://zh.boyfriend.show/abc12345',
+    });
+    await page.route('**/api/lives', route => route.fulfill({ json: rooms }));
+    await page.goto('/');
+    const search = page.getByRole('searchbox', { name: '搜索已添加的直播间' });
+    const table = page.locator('.live-list-table');
+    const rows = table.locator('tr.ant-table-row');
+    await table.locator('.ant-pagination-next').click();
+    for (const query of ['  eXaMpLeHoSt  ', '小橙', '音乐', '特别平台', '12345', 'https://zh.boyfriend.show/abc12345/profile']) {
+      await search.fill(query);
+      await expect(rows).toHaveCount(1);
+      await expect(rows.first()).toHaveAttribute('id', 'row-live-pagination-room-24');
+    }
+    await search.fill('没有这个房间');
+    await expect(table.getByText('未找到匹配的直播间')).toBeVisible();
+    await page.locator('.live-room-search .ant-input-clear-icon').click();
+    await expect(rows).toHaveCount(10);
+    await expect(table.locator('.ant-pagination-item-active')).toHaveText('1');
+    await expect(table.locator('.ant-pagination')).toContainText('共 24 个直播间');
+  });
 
   test('默认每页 10 条并可切换为每页 20 条', async ({ page }) => {
     const rooms = createRooms(15);
@@ -341,6 +372,12 @@ test.describe('直播间列表分页测试', () => {
       await expect(table).not.toContainText('初始化');
       await expect(table.getByText('开始录制')).toBeVisible();
       const buttons = page.locator('.live-toolbar-actions > button');
+      const search = page.getByRole('searchbox', { name: '搜索已添加的直播间' });
+      await expect(search).toBeVisible();
+      await search.fill('anchor-34');
+      await expect(table.locator('tr.ant-table-row')).toHaveCount(1);
+      await page.locator('.live-room-search .ant-input-clear-icon').tap();
+      await expect(table.locator('tr.ant-table-row')).toHaveCount(10);
       await expect(buttons).toHaveCount(4);
       const tops = await buttons.evaluateAll(items => items.map(el => el.getBoundingClientRect().top));
       expect(new Set(tops).size).toBe(1);
