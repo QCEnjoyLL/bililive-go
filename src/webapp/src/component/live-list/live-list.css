@@ -74,6 +74,51 @@
     color: var(--bgo-text);
 }
 
+/* 列表由页面滚动，避免内容容器截获操作栏的 sticky 定位。 */
+.app-content:has(.live-batch) {
+    overflow: visible !important;
+}
+
+.live-list-table .ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell {
+    background: color-mix(in srgb, var(--bgo-accent) 12%, var(--bgo-panel-bg)) !important;
+}
+
+.live-batch, .live-batch-selection, .live-batch-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.live-batch {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    justify-content: space-between;
+    padding: 12px 72px 12px 18px;
+    color: var(--bgo-text);
+    background: var(--bgo-elevated-bg);
+    border-top: 1px solid var(--bgo-border);
+    box-shadow: 0 -4px 12px rgb(0 0 0 / 6%);
+}
+
+.live-batch-selection .ant-btn {
+    padding-inline: 4px;
+}
+
+.live-batch-rooms {
+    max-height: 40vh;
+    overflow-y: auto;
+    padding-left: 20px;
+    overflow-wrap: anywhere;
+}
+
+.live-batch-rooms li { margin-block: 6px; }
+.live-batch-rooms small {
+    display: block;
+    color: var(--bgo-muted);
+}
+
 .live-room-title {
     display: flex;
     align-items: center;
@@ -149,6 +194,27 @@
     }
 
     .live-list-table.item-pad { padding: 0; }
+    .live-batch {
+        padding: 6px 0 calc(8px + env(safe-area-inset-bottom));
+        gap: 4px;
+    }
+    .live-batch-selection, .live-batch-actions {
+        width: 100%;
+        justify-content: space-between;
+        gap: 4px;
+    }
+    .live-batch-selection, .live-batch .ant-btn { font-size: 13px; }
+    .live-batch-actions .ant-btn {
+        flex: 1;
+        padding-inline: 3px;
+        gap: 4px;
+        height: 36px;
+    }
+    .live-list-table .ant-table-selection-column .ant-checkbox-wrapper {
+        padding-block: 8px;
+        width: 100%;
+        justify-content: center;
+    }
     .live-list-table .ant-table-thead > tr > th.ant-table-cell {
         padding: 11px 4px;
         font-size: 13px;
@@ -217,6 +283,16 @@
         height: 34px;
         line-height: 32px;
     }
+}
+
+@media (max-width: 359px) {
+    .live-list-table .live-host { font-size: 12px; }
+    .live-list-table .live-host-suffix { display: none; }
+    .live-list-table .ant-table-thead > tr > th.live-host.ant-table-cell {
+        padding-inline: 1px;
+        font-size: 12px;
+    }
+    .live-batch-actions .ant-btn-icon { display: none; }
 }
 
 .live-list-table .live-room-link {

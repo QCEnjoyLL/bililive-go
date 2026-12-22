@@ -1,6 +1,6 @@
 import React from "react";
-import { Button, Divider, Table, Tag, Tabs, Row, Col, Tooltip, message, List, Typography, Switch, Space, Popconfirm, Select, Spin, Input } from 'antd';
-import { EditOutlined, SyncOutlined, CloudSyncOutlined, ReloadOutlined, SwapOutlined, CheckCircleOutlined, ExclamationCircleOutlined, CommentOutlined, SearchOutlined } from '@ant-design/icons';
+import { Button, Divider, Table, Tag, Tabs, Row, Col, Tooltip, message, List, Typography, Switch, Space, Popconfirm, Select, Spin, Input, Modal } from 'antd';
+import { EditOutlined, SyncOutlined, CloudSyncOutlined, ReloadOutlined, SwapOutlined, CheckCircleOutlined, ExclamationCircleOutlined, CommentOutlined, SearchOutlined, DeleteOutlined, PlayCircleOutlined, PauseCircleOutlined } from '@ant-design/icons';
 import PopDialog from '../pop-dialog/index';
 import AddRoomDialog from '../add-room-dialog/index';
 import { normalizeRoomInput } from '../add-room-dialog/normalize-room-input';
@@ -325,9 +325,17 @@ interface Props {
 // no_schedule: 未安排定期刷新（如未监控的直播间）
 type RefreshStatus = 'idle' | 'waiting_interval' | 'waiting_rate_limit' | 'refreshing' | 'no_schedule';
 
+const batchLabels = { start: '开启监控', stop: '停止监控', delete: '删除直播间' };
+type BatchAction = keyof typeof batchLabels;
+
 interface IState {
     list: ItemData[],
     searchText: string,
+    filters: { address?: string[] | null; tags?: string[] | null },
+    selectedIds: string[],
+    batch: { action: BatchAction; rooms: ItemData[]; skipped: number } | null,
+    completed: number | null,
+    failures: string[],
     cookieList: CookieItemData[],
     addRoomDialogVisible: boolean,
     mobile: boolean,
@@ -375,6 +383,16 @@ interface Room {
     lastError?: string;
 }
 
+// 表格和跨页全选共用同一组筛选结果。
+function matchingRooms({ list, searchText, filters, mobile }: IState) {
+    const keyword = normalizeRoomInput(searchText, false).toLowerCase();
+    return list.filter(item =>
+        (!keyword || item.searchFields.some(field => field.includes(keyword))) &&
+        (mobile || !filters.address?.length || filters.address.includes(item.address)) &&
+        (!filters.tags?.length || filters.tags.some(tag => item.tags.includes(tag)))
+    );
+}
+
 class LiveList extends React.Component<Props, IState> {
     //子控件
     child!: AddRoomDialog;
@@ -393,7 +411,11 @@ class LiveList extends React.Component<Props, IState> {
     private pendingListRefresh = false;
     private pendingListRefreshShowLoading = false;
     private mobileQuery = window.matchMedia('(max-width: 768px)');
-    private handleViewportChange = () => this.setState({ mobile: this.mobileQuery.matches });
+    private handleViewportChange = () => this.setState(state => ({
+        mobile: this.mobileQuery.matches,
+        filters: { tags: state.filters.tags },
+        selectedIds: state.filters.address?.length ? [] : state.selectedIds,
+    }));
 
     //倒计时定时器
     countdownTimer!: NodeJS.Timeout;
@@ -547,7 +569,7 @@ class LiveList extends React.Component<Props, IState> {
     columns: ColumnsType<ItemData> = [
         {
             title: '主播名称',
-            width: '19%',
+            width: '16%',
             ellipsis: true,
             dataIndex: 'name',
             key: 'name',
@@ -573,7 +595,7 @@ class LiveList extends React.Component<Props, IState> {
         },
         {
             title: '直播平台',
-            width: '15%',
+            width: '14%',
             ellipsis: true,
             dataIndex: 'address',
             key: 'address',
@@ -588,7 +610,7 @@ class LiveList extends React.Component<Props, IState> {
 
     smallColumns: ColumnsType<ItemData> = [
         {
-            title: '主播名称',
+            title: <span>主播<span className="live-host-suffix">名称</span></span>,
             className: 'live-host',
             dataIndex: 'name',
             key: 'name',
@@ -603,8 +625,8 @@ class LiveList extends React.Component<Props, IState> {
                 </span>
             )
         },
-        { ...this.runStatus, title: '状态', align: 'center', width: 88 },
-        { ...this.runAction, align: 'center', width: 'clamp(120px, 35vw, 168px)' }
+        { ...this.runStatus, title: '状态', align: 'center', width: 'clamp(80px, 24vw, 88px)' },
+        { ...this.runAction, align: 'center', width: 'clamp(114px, 35vw, 168px)' }
     ];
     cookieColumns: ColumnsType<CookieItemData> = [
         {
@@ -651,6 +673,11 @@ class LiveList extends React.Component<Props, IState> {
         this.state = {
             list: [],
             searchText: '',
+            filters: {},
+            selectedIds: [],
+            batch: null,
+            completed: null,
+            failures: [],
             cookieList: [],
             addRoomDialogVisible: false,
             mobile: this.mobileQuery.matches,
@@ -1001,6 +1028,7 @@ class LiveList extends React.Component<Props, IState> {
      * 加载列表数据
      */
     requestListData(force = false, showLoading = false) {
+        if (this.state.completed !== null) return;
         if (showLoading) {
             this.setState({ isListRefreshing: true });
         }
@@ -1064,9 +1092,14 @@ class LiveList extends React.Component<Props, IState> {
                 const roomId = this.pendingRoomId;
                 this.pendingRoomId = null;
                 const page = roomId ? this.findRoomPage(data, roomId) : null;
-                this.setState({
-                    list: data,
-                    currentPage: page ?? Math.min(this.state.currentPage, Math.ceil(data.length / this.state.pageSize) || 1),
+                this.setState(state => {
+                    const matches = matchingRooms({ ...state, list: data });
+                    const ids = new Set(matches.map(item => item.roomId));
+                    return {
+                        list: data,
+                        selectedIds: state.selectedIds.filter(id => ids.has(id)),
+                        currentPage: page ?? Math.min(state.currentPage, Math.ceil(matches.length / state.pageSize) || 1),
+                    };
                 }, () => {
                     // 如果列表大小发生变化，重新评估SSE订阅策略
                     if (oldListLength !== data.length) {
@@ -1146,7 +1179,12 @@ class LiveList extends React.Component<Props, IState> {
             columnKey: sorter.columnKey || null,
             order: sorter.order || null,
         };
-        this.setState({ sortedInfo, currentPage: extra.action === 'sort' ? 1 : pagination.current, pageSize: pagination.pageSize });
+        this.setState({
+            sortedInfo, filters,
+            selectedIds: extra.action === 'filter' ? [] : this.state.selectedIds,
+            currentPage: extra.action === 'paginate' ? pagination.current : 1,
+            pageSize: pagination.pageSize,
+        });
         // 保存到 localStorage
         try {
             localStorage.setItem('liveListSortedInfo', JSON.stringify(sortedInfo));
@@ -2153,21 +2191,117 @@ class LiveList extends React.Component<Props, IState> {
         );
     }
 
+    // 确认时冻结目标，避免自动刷新把新出现的房间纳入批次。
+    confirmBatch(action: BatchAction, selected: ItemData[]) {
+        const rooms = action === 'delete' ? selected : selected.filter(item => action === 'stop' ? item.listening : !item.listening);
+        if (rooms.length) {
+            this.setState({ batch: { action, rooms, skipped: selected.length - rooms.length } });
+        }
+    }
+
+    runBatch = async () => {
+        const { batch, completed } = this.state;
+        if (!batch || completed !== null) return;
+        const { action, rooms } = batch;
+        const failedIds: string[] = [];
+        const failures: string[] = [];
+        this.setState({ completed: 0 });
+        // 每次操作都会保存同一份配置，串行执行以避免并发写入冲突。
+        for (let index = 0; index < rooms.length; index++) {
+            const room = rooms[index];
+            try {
+                if (action === 'delete') {
+                    await api.deleteRoom(room.roomId);
+                    if (this.state.expandedRowKeys.includes(room.roomId)) this.toggleExpandRow(room.roomId);
+                } else if (action === 'start') {
+                    await api.startRecord(room.roomId);
+                } else {
+                    await api.stopRecord(room.roomId);
+                }
+            } catch (error) {
+                failedIds.push(room.roomId);
+                failures.push(`${room.name}（${room.address}） ${error instanceof Error ? error.message : String(error)}`);
+            }
+            this.setState({ completed: index + 1 });
+        }
+        const summary = `${batchLabels[action]}成功 ${rooms.length - failures.length} 个，跳过 ${batch.skipped} 个`;
+        if (failures.length) {
+            message.warning(`${summary}，失败 ${failures.length} 个`);
+        } else {
+            message.success(summary);
+        }
+        this.setState({ batch: null, completed: null, failures, selectedIds: failedIds }, this.refresh);
+    };
+
+    renderBatchActions(matches: ItemData[]) {
+        const { selectedIds, batch, completed, failures } = this.state;
+        const ids = new Set(selectedIds);
+        const selected = matches.filter(room => ids.has(room.roomId));
+        const running = completed !== null;
+        return (
+            <>
+                {selected.length > 0 && (
+                    <div className="live-batch" role="group" aria-label="批量操作">
+                        <div className="live-batch-selection">
+                            <strong aria-live="polite">已选 {selected.length} 个</strong>
+                            {selected.length < matches.length && (
+                                <Button type="link" onClick={() => this.setState({ selectedIds: matches.map(room => room.roomId) })}>
+                                    {matches.length < this.state.list.length ? '全选匹配结果' : '全选所有房间'}（{matches.length}）
+                                </Button>
+                            )}
+                            <Button type="text" onClick={() => this.setState({ selectedIds: [] })}>取消选择</Button>
+                        </div>
+                        <div className="live-batch-actions">
+                            <Button icon={<PlayCircleOutlined />} disabled={!selected.some(room => !room.listening)}
+                                onClick={() => this.confirmBatch('start', selected)}>开启监控</Button>
+                            <Button icon={<PauseCircleOutlined />} disabled={!selected.some(room => room.listening)}
+                                onClick={() => this.confirmBatch('stop', selected)}>停止监控</Button>
+                            <Button danger icon={<DeleteOutlined />} onClick={() => this.confirmBatch('delete', selected)}>批量删除</Button>
+                        </div>
+                    </div>
+                )}
+                {batch && (
+                    <Modal open title={`${batchLabels[batch.action]}（${batch.rooms.length} 个）`}
+                        okText={batch.action === 'delete' ? '确认删除' : '确认执行'}
+                        okButtonProps={{ danger: batch.action === 'delete' }}
+                        cancelText="取消" cancelButtonProps={{ disabled: running }}
+                        confirmLoading={running} closable={!running} keyboard={!running} maskClosable={!running}
+                        onCancel={() => this.setState({ batch: null })} onOk={this.runBatch}>
+                        {batch.action === 'delete' && <p>将停止这些房间的监控和录制，并移除房间配置。已录制的文件会保留。</p>}
+                        {batch.action === 'stop' && <p>停止监控将同时停止相关录制。</p>}
+                        {batch.skipped > 0 && <p>跳过 {batch.skipped} 个已{batch.action === 'start' ? '开启' : '停止'}监控的房间。</p>}
+                        <ul className="live-batch-rooms">
+                            {batch.rooms.map(room => <li key={room.roomId}>{room.name}（{room.address}）<small>{room.room.url}</small></li>)}
+                        </ul>
+                        {running && <div role="status">正在处理 {completed} / {batch.rooms.length}</div>}
+                    </Modal>
+                )}
+                {failures.length > 0 && (
+                    <Modal open title={`${failures.length} 个房间操作失败`} cancelButtonProps={{ style: { display: 'none' } }}
+                        okText="知道了" onCancel={() => this.setState({ failures: [] })} onOk={() => this.setState({ failures: [] })}>
+                        <ul className="live-batch-rooms">
+                            {failures.map((failure, index) => <li key={index}>{failure}</li>)}
+                        </ul>
+                    </Modal>
+                )}
+            </>
+        );
+    }
+
     render() {
-        const { list, autoRefreshEnabled, isListRefreshing, mobile, currentPage, pageSize } = this.state;
-        const keyword = normalizeRoomInput(this.state.searchText, false).toLowerCase();
-        const matches = keyword ? list.filter(item => item.searchFields.some(field => field.includes(keyword))) : list;
+        const { list, autoRefreshEnabled, isListRefreshing, mobile, currentPage, pageSize, filters, selectedIds } = this.state;
+        const matches = matchingRooms(this.state);
         const columns = mobile ? this.smallColumns : this.columns;
         columns.forEach((column: ColumnsType<ItemData>[number]) => {
             if (column.key === 'address') {
                 // 直播平台去重数组
                 const addressList = Array.from(new Set(list.map(item => item.address)));
                 column.filters = addressList.map(text => ({ text, value: text }));
-                column.onFilter = (value: string | number | boolean, record: ItemData) => record.address === value;
+                column.filteredValue = filters.address ?? null;
             }
             if (column.key === 'tags') {
                 column.filters = ['同步中', '监控中', '录制中', '录制准备中', '仅提醒', '已停止'].map(text => ({ text, value: text }));
-                column.onFilter = (value: string | number | boolean, record: ItemData) => record.tags.includes(value as string);
+                column.filteredValue = filters.tags ?? null;
             }
         })
         return (
@@ -2187,7 +2321,7 @@ class LiveList extends React.Component<Props, IState> {
                                 prefix={<SearchOutlined />}
                                 allowClear
                                 value={this.state.searchText}
-                                onChange={event => this.setState({ searchText: event.target.value, currentPage: 1 })}
+                                onChange={event => this.setState({ searchText: event.target.value, currentPage: 1, selectedIds: [] })}
                             />
                             <div className="live-toolbar-actions">
                                 <Tooltip title={autoRefreshEnabled ? "自动刷新已开启：约每 5 秒同步列表状态，不刷新网页" : "自动刷新已关闭：点击可重新开启定时同步"}>
@@ -2236,7 +2370,15 @@ class LiveList extends React.Component<Props, IState> {
                             className="item-pad live-list-table"
                             columns={this.getColumnsWithSort(columns)}
                             dataSource={matches}
-                            locale={{ emptyText: keyword ? '未找到匹配的直播间' : '暂无直播间' }}
+                            locale={{ emptyText: list.length || this.state.searchText.trim() ? '未找到匹配的直播间' : '暂无直播间' }}
+                            rowSelection={{
+                                selectedRowKeys: selectedIds,
+                                columnWidth: mobile ? 30 : 44,
+                                columnTitle: checkbox => <Tooltip title="全选当前页">{checkbox}</Tooltip>,
+                                getTitleCheckboxProps: () => ({ 'aria-label': '全选当前页' }),
+                                getCheckboxProps: room => ({ name: room.roomId, 'aria-label': `选择 ${room.name}` }),
+                                onChange: keys => this.setState({ selectedIds: keys.map(String) }),
+                            }}
                             size={mobile ? "middle" : "large"}
                             tableLayout="fixed"
                             pagination={{
@@ -2249,7 +2391,7 @@ class LiveList extends React.Component<Props, IState> {
                                 showTotal: total => `共 ${total} 个直播间`,
                             }}
                             expandable={{
-                                columnWidth: mobile ? 32 : 48,
+                                columnWidth: mobile ? 30 : 48,
                                 expandedRowKeys: this.state.expandedRowKeys,
                                 expandedRowRender: this.renderExpandedRow,
                                 onExpand: (_, record) => this.toggleExpandRow(record.roomId),
@@ -2262,13 +2404,14 @@ class LiveList extends React.Component<Props, IState> {
                                     // 只有点击 td 单元格本身（空白处）才触发展开
                                     // 如果点击的是 td 内的内容元素，则不触发
                                     const target = e.target as HTMLElement;
-                                    if (target.tagName === 'TD') {
+                                    if (target.tagName === 'TD' && !target.closest('.ant-table-selection-column')) {
                                         this.toggleExpandRow(record.roomId);
                                     }
                                 }
                             })}
                             onChange={this.handleTableChange}
                         />
+                        {this.renderBatchActions(matches)}
                     </Tabs.TabPane>
                     <Tabs.TabPane tab="Cookie管理" key="cookielist">
                         <div style={{
